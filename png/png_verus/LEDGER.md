@@ -2369,9 +2369,20 @@ limits unchanged, source/bindings unchanged across each run. Evidence
   error); `reader_span` proves BOTH `reader_bytes(b,p,fdat).len() ≤ reader_stop − p`
   and `12·reader_count(b,p,fdat) ≤ reader_stop − p` — the TIGHT frame-span bounds
   (not the loose tail `|b| − p` of `model::reader_shape`), so adjacent frame spans
-  stay disjoint for the step-3 `Σ Δ_n ≤ |b|`. With `Δ_n = reader_stop − frame_start`
-  this supplies `z = concat().len() ≤ Δ_n` and `12·seg_count() ≤ Δ_n` for
-  `per_call_image_fits`.
+  stay disjoint for the step-3 `Σ Δ_n ≤ |b|`.
+  CORRECTION (Astra review of 84e2a17): `reader_stop − frame_start` is the DATA
+  span, NOT the charged Δ_n. THEOREMS.md:68 anchors Δ_n at the fcTL chunk, so the
+  charged span is `Δ_n = reader_stop − control_offset = 38 + (reader_stop −
+  frame_start)` (frame_start = control_offset + 38, the fcTL chunk). The witness
+  (witness_frame.rs:141: fcTL@65, data@103, IEND@131) has a 28-byte data span but a
+  66-byte charged span. The wiring MUST instantiate `Δ_n := reader_stop −
+  control_offset`, not the data span: the data span can be < 38 and would make
+  per_call_image_fits's `Δ ≥ 38` hypothesis unsatisfiable, whereas the charged span
+  is ≥ 38 always (data span ≥ 0) and gives exact step-3 disjointness (frame n's
+  charged span ends at frame n+1's fcTL). The bounds still hold by widening
+  (`z ≤ data span ≤ Δ_n`, `12·seg_count ≤ data span ≤ Δ_n`), so no proof change —
+  the label was wrong, not the lemma. This supplies `z = concat().len() ≤ Δ_n` and
+  `12·seg_count() ≤ Δ_n` for `per_call_image_fits`.
 
 **NOT yet wired, NOT claimed.** The machinery is bankable but still disconnected
 from `try_next`: the iterator's `try_next` ensures carries only the zero-work
