@@ -2041,3 +2041,81 @@ Establishers/consumers re-proved with the stronger invariant, no numeric charge 
 Gates (both `--num-threads 8`, 256 MiB stacks, default solver limits, no module filter): HOST run 894 = 7,424 verified / 0 errors / accepted=True (1137.86s); i686 run 896 = 7,424 / 0 / accepted=True (1140.11s). Identical count cross-target; 7,421 (Slice-1 baseline) + 3 new `frame_capture` items. source/bindings/vstd pins unchanged on both (accepted=True incorporates the pin check). Zero proof holes added (no `assume`/`admit`/`external_body`/`assume_specification`, confirmed by `git diff`); no frozen file touched; `frame_transport_model.rs` byte-identical (confirmed by `git diff`); no `C_CALL`/`C_FIXED`/constant change (`work.rs` untouched). No owner STOP trigger was hit: the strengthened `wf` is a refinement of `wf_p` (implication proved, not asserted by analogy); no numeric charge in any `wf_p`-carrying predicate; the captured fcTL0 lives in the cursor record (seeded into the existing `Anim::cursor` field), not a new `Doc`/`Frames` field; `try_next`'s public signature is unchanged; no second input pass (capture rides the existing walk). Evidence: `evidence/direct-gate3-phaseD-host-0894.json`, `evidence/direct-gate3-phaseD-i686-0896.json`, sealed into `evidence/SHA256SUMS`; RUNLOG rows 894/896. No commit or push was made.
 
 Phase E will still need, from this positional landing: (1) a `work::Work`-style `core_steps` counter threaded through `try_next → finish_job → draw_selected → decode_frame_image` and the selector `next_fctl`/`next_selected_fctl` (no such counter reaches the public iterator path today); (2) the per-call bound `steps(call n) ≤ C_CALL·(Δ_n + A_n + A_{n−1} + …)` proved across the success/error/fused/OOM/SavedAt paths, using the frame-0 pin (call 0's selector walk is now literally 0 because `cursor == control_offset[0]`) plus `cursor_monotone`/`selector_disjoint` for the fdAT gap walks; (3) the R3 disjointness charge of the prefix span `P = [header_end, fcTL0)` and gap span `G = [idat_stop, fcTL1)` to `steps(try_new)` with unchanged `C_CALL`/`C_FIXED`; (4) exposure of the summed σ_n bound through `iterator_wf`/`strict_iterator_wf`. Adding a numeric charge to any `wf_p`-carrying predicate, or a ghost/tracked parameter to public `try_next`, remains an owner decision (round4-fable:73, kimi:33) and was deliberately not taken here.
+
+## T12 GATE 3 Phase E — step 1 of 3: numeric budget lemmas + R_n ≤ 9·A_n (2026-12-18, runs 898/899; not committed)
+
+Astra's step 1 of the Phase-E capstone (round4-astra:13,19): the numeric budget
+lemmas plus the coefficient result that keeps the per-call bound inside the
+frozen constants. Landed as a new, self-contained sibling proof module
+`src/frame_work_budget.rs` (nothing in the crate imports it, so it cannot perturb
+any existing proof's triggers or rlimit — the run-880 hazard was an unused lemma
+added *inside* `frame_transport_model.rs`; isolation avoids it). `frame_transport_model.rs`
+is byte-identical (confirmed by `git diff`). The only other change is a two-line
+module declaration in `lib.rs`.
+
+**The R_n ≤ 9·A_n coefficient result (astra's single flagged STOP hazard).** New
+lemmas, all machine-checked:
+- `filter_rows_le_area(w,h,n)`: `filter_rows(w,h,n) ≤ area_prefix(w,h,n)` by
+  induction — every nonempty Adam7 pass contributes `cols·rows ≥ rows` pixels, so
+  the running filter-row count never exceeds the running pixel count.
+- `scanlines_le_area(interlace,w,h)`: `scanlines(interlace,w,h) ≤ w·h` (plain: `h ≤
+  w·h`; interlaced: `filter_rows ≤ area_prefix = w·h` via `layout::adam7_area`).
+- `raw_le_9area(interlace,bits,w,h)`: `raw(interlace,bits,w,h) ≤ 9·(w·h)`, from
+  `layout::raw_scanline_bound` (`raw ≤ 8·w·h + scanlines`) + `scanlines ≤ w·h`.
+- `image_core_fits_ccall(before,after,…,z,segments,setup)`: the numeric budget
+  lemma. From `work::image_bound`, the **core** step delta is
+  `≤ C_IN·z + C_CALL·(w·h) + C_INFL_FIXED + setup` and the **segment** delta
+  `≤ C_SEG·(segments+1)`. The `(C_OUT+100)=108`·raw core term collapses to
+  `108·9·A = 972·A ≤ 1024·A = C_CALL·A` — fits with 52 steps/pixel to spare, so
+  **no constant changes** (`C_CALL=1024`, `C_FIXED=65536`, `work.rs` untouched).
+
+This discharges the arithmetic that astra warned could otherwise force a
+`C_CALL`/`C_FIXED` bump (a STOP trigger); the bound rides the existing lemma
+algebra, not an enlarged constant.
+
+Gates (both `--num-threads 8`, 256 MiB stacks, default solver limits, no module
+filter): HOST run 898 = 7,433 verified / 0 errors / accepted=True (1117.96s); i686
+run 899 = 7,433 / 0 / accepted=True (1099.15s, `--expect-count 7433` matched).
+Identical count cross-target; 7,424 (Phase-D baseline) + 9 new `frame_work_budget`
+obligations. source/bindings/vstd pins unchanged on both (accepted=True incorporates
+the pin check). Zero proof holes added (no `assume`/`admit`/`external_body`/
+`assume_specification`, confirmed by `grep`); no frozen file touched (THEOREMS.md,
+ERRATA.md, REVIEW-*.md, spec/limits/policy-frozen, QUESTIONS.md unchanged);
+`frame_transport_model.rs` byte-identical; no `C_CALL`/`C_FIXED`/constant change.
+No `rlimit` raise or solver-option change on any existing proof. No owner STOP
+trigger was hit: these are pure spec/proof lemmas over `layout_model` and
+`work::image_bound`; no numeric charge was added to any `wf_p`-carrying predicate
+(`FrameState::wf`, `iterator_wf`, `strict_iterator_wf` untouched), no `try_next`
+signature change, no second input pass, no new `Doc`/`Frames` field. Evidence:
+`evidence/direct-gate3-phaseE-host-0898.json`, `evidence/direct-gate3-phaseE-i686-0899.json`,
+sealed into `evidence/SHA256SUMS`; RUNLOG rows 898/899 (897 = NO-CREDIT dev probe).
+No commit or push was made.
+
+**This does NOT yet machine-check the T12 per-call numeric bound for iterator
+calls.** Of astra's three steps, step 1 (budget lemmas + R_n ≤ 9·A_n) is landed
+green; the selector-cost contracts of step 1, and steps 2–3, remain:
+- Step 1 remainder: a step-cost contract on the exec selector `next_fctl`/
+  `next_selected_fctl` (reader.rs:295). This needs a work observation on an exec
+  function and was not landed additively here.
+- Step 2 (measured transitions): the per-call work-delta **postcondition** on
+  `try_next`. Per the unanimous council Q-B ruling (round4-fable:29, kimi:33,54,
+  astra:11) this must be a two-state ghost observation using a **fresh `work::Work`
+  per call** via the existing erased `last_work` mechanism (png.rs:1142,1572),
+  summed OUTSIDE `wf_p` — NOT stored charge state in any `wf_p`-carrying predicate.
+  Today the iterator path threads `IteratorActivity` (site-visit counts), not
+  `work::Work` (core_steps); the counter must be threaded through `try_next →
+  finish_job → draw_selected → decode_frame_image`, and `image_core_fits_ccall`
+  consumed to bound each call. An open question records itself here: `last_work`
+  currently carries `frame_activity::Work` (site counts), so recording a
+  `work::Work` delta needs either a parallel ghost observation slot or a change to
+  `CallWork`'s type — the design must stay inside "use the existing last_work
+  mechanism / no new stored state" without a `wf_p` charge component.
+- Step 3 (full composition): the σ_n sum by induction over the call sequence
+  OUTSIDE `wf_p` (span disjointness via `cursor_monotone`/`selector_disjoint`), the
+  R3 P/G constructor charge to `steps(try_new)`, and all paths (success/error/fused/
+  OOM/SavedAt/disposal/save/normalization/allocation/constructor). `image_core_fits_ccall`
+  is the per-image ingredient this composition needs.
+Steps 2–3 are the cross-module exec-threading build the council called multi-session;
+they were not attempted in this run to keep the tree green and bankable, per the
+Phase-E spec's "STOP at the furthest GREEN checkpoint" instruction. No STOP-trigger
+owner decision was reached or needed for step 1.
