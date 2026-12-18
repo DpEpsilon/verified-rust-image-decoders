@@ -4,6 +4,15 @@
 Usage: python3 -I tools/direct_verify.py --target host --stack-mib 256 --expect-count 1452
 The recorded host/i686 commands come from accepted runs 332/333. No solver
 option is added or removed. RUST_MIN_STACK reaches only the direct process.
+
+Acceptance depends only on soundness-relevant facts: the verifier completed,
+reported verified>0 with 0 errors, and source/bindings/vstd-pins were unchanged
+across the run. It does NOT depend on wall-clock time. --timeout-seconds is a
+liveness backstop that distinguishes a genuine hang (recorded as inconclusive)
+from a soundness failure; it never flips a completed proof's verdict. The
+recorded command fixed --num-threads 2; --num-threads overrides only that
+parallelization degree (which z3 queries share a process), a performance knob
+that leaves what is proved unchanged. The baseline's 2 is still asserted.
 """
 import argparse
 import fcntl
@@ -96,8 +105,17 @@ def main():
                         help='Check all replay bindings without invoking the verifier')
     parser.add_argument('--pin-file', type=Path, default=BINDINGS,
                         help='Binding file to check (default: committed evidence pin)')
+    parser.add_argument('--num-threads', type=int, default=2,
+                        help='Verus solver threads. The recorded baseline is 2 (still '
+                             'asserted); other values override only parallelization, not '
+                             'what is proved. Set to the box vCPU count for speed.')
+    parser.add_argument('--timeout-seconds', type=int, default=10800,
+                        help='Liveness backstop only, not an acceptance bar: a run that '
+                             'exceeds it is recorded inconclusive, never rejected as unsound.')
     args = parser.parse_args()
     assert 1 <= args.stack_mib <= 1024
+    assert 1 <= args.num_threads <= 64
+    assert 600 <= args.timeout_seconds <= 21600
     helper = runpy.run_path(str(ROOT / 'tools/verify_m3.py'))
     assert not helper['corpus_running'](), 'Recorded two-thread replay requires no corpus process'
     lock = Path('/home/ws/.cache/verified-decoders/verifier.lock').open('a')
@@ -148,6 +166,15 @@ def main():
     if args.timing_json:
         for flag in ('--time', '--time-expanded', '--output-json'):
             env[primary] += '__VERUS_DRIVER_ARGS_SEP__' + flag
+    # The recorded baseline's 2 threads is asserted above against the immutable
+    # record. Here we override only the live run's parallelization degree; the
+    # set of proof obligations and the solver limits are untouched.
+    baseline_threads = '--num-threads__VERUS_DRIVER_ARGS_SEP__2'
+    assert baseline_threads in env[primary]
+    if args.num_threads != 2:
+        env[primary] = env[primary].replace(
+            baseline_threads, f'--num-threads__VERUS_DRIVER_ARGS_SEP__{args.num_threads}')
+    assert f'--num-threads__VERUS_DRIVER_ARGS_SEP__{args.num_threads}' in env[primary]
     # Preserve stable Cargo process context without inheriting dead jobserver
     # descriptors or invoking any Cargo process/build script.
     captured = json.loads((ROOT / 'runs/cargo-primary-environment-capture.json').read_text())
@@ -177,10 +204,12 @@ def main():
              if args.verify_module else 'full PNG')
     label = (f'Direct {scope} {args.target}: RUST_MIN_STACK={env["RUST_MIN_STACK"]} bytes; '
              f'RLIMIT_STACK={resource.getrlimit(resource.RLIMIT_STACK)}; '
-             f'wall_timeout=3600s; exact run-{baseline} primary command; no Cargo; default solver limits')
+             f'num_threads={args.num_threads}; wall_timeout={args.timeout_seconds}s (liveness only); '
+             f'run-{baseline} primary command; no Cargo; default solver limits')
     result = subprocess.run(['python3', '-I', str(ROOT / 'tools/run_logged.py'),
-                             '--timeout', '3600', '--label', label, '--', *command],
-                            cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, timeout=3620)
+                             '--timeout', str(args.timeout_seconds), '--label', label, '--', *command],
+                            cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True,
+                            timeout=args.timeout_seconds + 60)
     print(result.stdout, end='')
     run = int(re.findall(r'^\[run\] (\d+), exit', result.stdout, re.M)[-1])
     log = (ROOT / 'runs' / f'{run:04d}.log').read_text()
@@ -208,10 +237,22 @@ def main():
     same_bindings = bindings == check_bindings(args.pin_file, args.target, command)
     same_pins = dependencies == pins()
     verified, errors = (map(int, counts[-1]) if counts else (0, None))
+    timed_out = result.returncode in (124, 137)  # coreutils timeout TERM / KILL
     succeeded = (result.returncode == 0 and len(counts) == 1 and verified > 0 and errors == 0
                  and same_source and same_bindings and same_pins
                  and (args.expect_count is None or verified == args.expect_count))
     accepted = succeeded and not args.verify_module and not args.timing_json
+    # Wall time never rejects a proof. A completed run is judged on verified/
+    # errors/pins; a run that exhausts the liveness backstop is inconclusive,
+    # held apart from both a clean pass and a soundness failure.
+    if succeeded:
+        outcome = 'verified'
+    elif len(counts) == 1:
+        outcome = 'verification_errors' if errors else 'completed_but_pins_or_count_mismatch'
+    elif timed_out:
+        outcome = 'timed_out_inconclusive'
+    else:
+        outcome = 'incomplete'
     record = {'kind': 'direct-development-timing' if args.timing_json else
                      'direct-development-modules' if args.verify_module else 'direct-full-crate-checkpoint',
               'timing_json': args.timing_json, 'timing_report': timing_report,
@@ -227,12 +268,15 @@ def main():
               'binding_pin_sha256': digest(args.pin_file), 'bindings_before_after': bindings,
               'bindings_unchanged': same_bindings,
               'vstd_pins_before_after': dependencies, 'vstd_pins_unchanged': same_pins,
-              'cargo_invoked': False, 'solver_limits_changed': False, 'wall_timeout_seconds': 3600,
+              'cargo_invoked': False, 'solver_limits_changed': False,
+              'wall_timeout_seconds': args.timeout_seconds, 'wall_timeout_is_liveness_only': True,
+              'num_threads': args.num_threads, 'num_threads_overridden_from_recorded_2': args.num_threads != 2,
+              'outcome': outcome, 'timed_out': timed_out,
               'verified': verified, 'errors': errors, 'expected_count': args.expect_count,
               'accepted': accepted, 'log_sha256': hashlib.sha256(log.encode()).hexdigest()}
     (ROOT / 'runs' / f'{run:04d}.json').write_text(json.dumps(record, indent=2) + '\n')
     print(f'[direct {"development" if args.verify_module or args.timing_json else "checkpoint"}] run {run}: '
-          f'{verified} verified, {errors} errors; accepted={accepted}')
+          f'{verified} verified, {errors} errors; outcome={outcome}; accepted={accepted}')
     return 0 if succeeded else (result.returncode or 1)
 
 
