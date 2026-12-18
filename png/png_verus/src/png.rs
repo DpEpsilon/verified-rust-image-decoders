@@ -524,7 +524,7 @@ spec fn prepared_image_view(r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>) -> Result
 
 /// The actual still/constructor prefix: walk fully before either reservation.
 fn prepare_image(b: &[u8], pol: &Policy, frames: bool, wide: bool,
-    ev: &mut Events, trace: &mut Trace, cap: &mut usize) -> (r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>)
+    ev: &mut Events, trace: &mut Trace, cap: &mut usize, cap0: &mut usize) -> (r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>)
     requires old(trace).wf(),old(trace).n==0,
     ensures *pol==STRICT ==> final(ev).view()==crate::document_model::no_events(),
         frames && *pol==STRICT ==> crate::frame_equivalence::request_bounds(b@),
@@ -537,14 +537,15 @@ fn prepare_image(b: &[u8], pol: &Policy, frames: bool, wide: bool,
             && out.len()<=crate::alloc_guard::MAX_BYTES
             && raw@==Seq::new(raw@.len(),|_i: int|0u8) && out@==Seq::new(out@.len(),|_i: int|0u8)
             && (frames ==> crate::frame_state::source_document(b@,doc))
-            && (frames ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat)),Err(_)=>true},
+            && (frames ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat))
+            && (frames ==> crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*final(cap0) as nat)),Err(_)=>true},
 {
     let mut work=crate::work::Work::new();
-    prepare_image_work(b,pol,frames,wide,ev,trace,&mut work,cap)
+    prepare_image_work(b,pol,frames,wide,ev,trace,&mut work,cap,cap0)
 }
 
 fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
-    ev: &mut Events, trace: &mut Trace, work: &mut crate::work::Work, cap: &mut usize) -> (r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>)
+    ev: &mut Events, trace: &mut Trace, work: &mut crate::work::Work, cap: &mut usize, cap0: &mut usize) -> (r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>)
     requires old(trace).wf(),old(trace).n==0,
     ensures !frames && *pol==STRICT ==> crate::work::core_bound(*old(work),*final(work),(16*b.len()+263+crate::work::still_shape(b@).0+8*crate::work::still_shape(b@).1) as nat),
         !frames && *pol==STRICT ==> match r {Ok((doc,raw,_))=>
@@ -561,11 +562,12 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
             && out.len()<=crate::alloc_guard::MAX_BYTES
             && raw@==Seq::new(raw@.len(),|_i: int|0u8) && out@==Seq::new(out@.len(),|_i: int|0u8)
             && (frames ==> crate::frame_state::source_document(b@,doc))
-            && (frames ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat)),Err(_)=>true},
+            && (frames ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat))
+            && (frames ==> crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*final(cap0) as nat)),Err(_)=>true},
 {
     hide(Doc::wf);hide(crate::transport_model::idat_result);hide(crate::layout_model::raw);
     hide(crate::document_model::MWF_p);hide(crate::document_model::MW_p);
-    let result=if frames {crate::callers::frames(b,pol,ev,cap)}else{crate::callers::still_work(b,pol,ev, work)};
+    let result=if frames {crate::callers::frames(b,pol,ev,cap,cap0)}else{crate::callers::still_work(b,pol,ev, work)};
     proof {
         if !frames && *pol==STRICT {
             crate::walk_policy::profiles_project_exactly();
@@ -648,7 +650,8 @@ fn image_preparation_logged(b: &[u8],pol: &Policy,frames: bool,wide: bool)
     let mut trace=Trace::new();
     let mut ev=Events {r1:false,r3:false,r4:false};
     let mut cap_unused=b.len();
-    let result=prepare_image(b,pol,frames,wide,&mut ev,&mut trace,&mut cap_unused);
+    let mut cap0_unused=b.len();
+    let result=prepare_image(b,pol,frames,wide,&mut ev,&mut trace,&mut cap_unused,&mut cap0_unused);
     let log=trace.into_log();
     (result,ev,log)
 }
@@ -703,7 +706,8 @@ fn still_impl_work(b: &[u8],pol: &Policy,wide: bool,ev: &mut Events,trace: &mut 
 {
     hide(Doc::wf);hide(crate::document_model::MW_p);hide(inflate_verus::model::Inflate);
     let mut cap_unused=b.len();
-    let prepared=prepare_image_work(b,pol,false,wide,ev,trace, work,&mut cap_unused);
+    let mut cap0_unused=b.len();
+    let prepared=prepare_image_work(b,pol,false,wide,ev,trace, work,&mut cap_unused,&mut cap0_unused);
     proof {crate::allocation_model::prepared_exit::<(Doc,Vec<u8>)>(b@,pol.walk_view(),false,wide,prepared_image_view(prepared),ev.view(),trace.log_view());}
     proof {crate::allocation_model::prepared_inflate_error::<(Doc,Vec<u8>)>(b@,*pol,false,wide,prepared_image_view(prepared),ev.view(),trace.log_view());}
     proof {raster::prepared_result::<(Doc,Vec<u8>)>(b@,*pol,wide,prepared_image_view(prepared),ev.view(),trace.log_view());}
@@ -1435,11 +1439,12 @@ impl<'a> Frames<'a> {
     }
 
     fn from_decoded(b: &'a [u8], pol: Policy, mut doc: Doc,
-        raw: Vec<u8>, canvas: Vec<u8>, base: Events, succ: usize) -> (r: Self)
+        raw: Vec<u8>, canvas: Vec<u8>, base: Events, succ: usize, first: usize) -> (r: Self)
         requires pol==STRICT ==> base.view()==crate::document_model::no_events(),
             crate::frame_state::source_document(b@,doc),
             crate::layout_model::image_buffers(doc.ihdr.view(),false,raw@,canvas@),
             doc.actl.is_some() ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,succ as nat),
+            doc.actl.is_some() ==> crate::frame_capture::first_seeds(b@,doc.frame_ranges@,first as nat),
         ensures r.strict_events_wf(),
             r.source_wf(),r.buffers_wf(),r.history@==iterdata::initial(),r.native_history(iterdata::initial()),r.log_view()==Seq::<(AllocSite,nat,bool)>::empty(),r.b==b,r.pol==pol,r.base==base,r.saved.is_none(),
             r.raw@==raw@,r.canvas@==canvas@,r.pixel_history@==canvas_model::empty(canvas@),
@@ -1453,7 +1458,7 @@ impl<'a> Frames<'a> {
         let ghost original_pixels=canvas@;
         crate::frame_state::constructor_info(b,&mut doc);
         proof {paint::initial_metadata_preserved(b@,original_doc,doc.view(),pol,canvas@);}
-        let state=FrameState::new(b,&doc,succ);
+        let state=FrameState::new(b,&doc,first,succ);
         proof {crate::frame_transport_model::saved_before_start(doc.frame_ranges@);}
         proof {reveal(Frames::source_wf);reveal(Frames::buffers_wf);reveal(crate::frame_state::source_document);}
         {
@@ -1725,14 +1730,15 @@ pub(crate) fn receiver_source_witness(b: &[u8], pol: &Policy, raw: Vec<u8>, canv
     hide(crate::frame_transport_model::result);
     let mut events=Events {r1:true,r3:true,r4:true};
     let mut cap=b.len();
-    let result=crate::callers::frames(b,pol,&mut events,&mut cap);
+    let mut cap0=b.len();
+    let result=crate::callers::frames(b,pol,&mut events,&mut cap,&mut cap0);
     match result {Err(_)=>{},Ok(doc)=> {
         let ghost before=doc.view();
         proof {reveal(crate::frame_state::source_document);}
         let raw_len=raw_size(&doc.ihdr,doc.ihdr.w,doc.ihdr.h);
         let out_len=crate::image::output_size(&doc.ihdr,false);
         if raw.len() as u64!=raw_len || canvas.len()!=out_len {return;}
-        let mut receiver=Frames::from_decoded(b,*pol,doc,raw,canvas,events,cap);
+        let mut receiver=Frames::from_decoded(b,*pol,doc,raw,canvas,events,cap,cap0);
         let info=receiver.info();
         proof {assert(info.view()==crate::document_model::constructor_info(before));}
         let step=receiver.begin_source();
@@ -1906,7 +1912,8 @@ impl<'a> Frames<'a> {
         hide(Doc::wf);hide(crate::document_model::MWF_p);hide(inflate_verus::model::Inflate);
         let mut ev=Events {r1:false,r3:false,r4:false};
         let mut cap=b.len();
-        let prepared=prepare_image(b,&pol,true,false,&mut ev,trace,&mut cap);
+        let mut cap0=b.len();
+        let prepared=prepare_image(b,&pol,true,false,&mut ev,trace,&mut cap,&mut cap0);
         proof {crate::allocation_model::prepared_exit::<Frames<'a>>(b@,pol.walk_view(),true,false,prepared_image_view(prepared),ev.view(),trace.log_view());}
         proof {crate::allocation_model::prepared_inflate_error::<Frames<'a>>(b@,pol,true,false,prepared_image_view(prepared),ev.view(),trace.log_view());}
         proof {iterdata::prepared_constructor::<Frames<'a>>(b@,pol,prepared_image_view(prepared),ev.view(),trace.log_view());}
@@ -1947,7 +1954,7 @@ impl<'a> Frames<'a> {
             proof {paint::initial_transparent(b@,doc.view(),pol,canvas@);}
         }else{proof {paint::initial_decoded(b@,doc.view(),pol,canvas@,default_z);}}
         proof {iterdata::constructor_default(b@,doc.view(),pol);iterdata::from_walk_rule(b@,iterdata::constructor_doc(doc.view()),pol);}
-        let receiver=Frames::from_decoded(b,pol,doc,raw,canvas,ev,cap);
+        let receiver=Frames::from_decoded(b,pol,doc,raw,canvas,ev,cap,cap0);
         assert(crate::allocation_model::returned_frame_info(b@,pol.walk_view(),receiver.info_value().view()));
         proof {iterdata::default_intro(b@,receiver.doc.view(),pol);}
         assert(iterdata::default_success(b@,receiver.doc.view(),pol));

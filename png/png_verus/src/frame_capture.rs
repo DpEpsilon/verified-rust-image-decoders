@@ -25,6 +25,74 @@ pub open spec fn successor_seeds(b: Seq<u8>, frames: Seq<Frame>, succ: nat) -> b
     else { transport::next_frame(b, succ).is_none() }
 }
 
+/// `c0` is the captured control offset of frame 0 itself (fcTL0), so the
+/// iterator seeds frame 0's OWN selector cursor there and call 0 does O(1)
+/// selector work (no walk of `[header_end, fcTL0)`). It is pinned to a pure
+/// function of (b, frames): frame 0's control offset, or any terminal position
+/// when the animation has no frames. Carried through the existing cursor
+/// plumbing (seeded into the `cursor` field), so it adds no new state component.
+pub open spec fn first_seeds(b: Seq<u8>, frames: Seq<Frame>, c0: nat) -> bool {
+    if frames.len() >= 1 { c0 == frames[0].control_offset }
+    else { transport::next_frame(b, c0).is_none() }
+}
+
+/// Phase D refinement bridge (explicit). The positional index-0 pin
+/// `cursor == frames[0].control_offset` re-derives the GATE-2 existential
+/// active-cursor clause: via `fctl_fixed_point`, `next_frame(b, cursor) ==
+/// Some(frames[0].control_offset)`, and `cursor <= frames[0].control_offset` is
+/// the equality. So the strengthened `wf` IMPLIES the old existential `wf`;
+/// pinning the cursor is a refinement of the re-walk cursor `wf_p` names.
+pub proof fn positional_refines_existential(b: Seq<u8>, frame: Frame, cursor: nat)
+    requires transport::valid_site(b, frame), cursor == frame.control_offset,
+    ensures transport::next_frame(b, cursor) == Some(frame.control_offset),
+        cursor <= frame.control_offset,
+{
+    fctl_fixed_point(b, frame);
+}
+
+/// A frame sequence with no frame yet is seeded by any terminal cursor for the
+/// frame-0 capture. Folds `first_seeds` for the walk loop (predicate opaque).
+pub proof fn first_terminal(b: Seq<u8>, frames: Seq<Frame>, c0: nat)
+    requires frames.len() < 1, transport::next_frame(b, c0).is_none(),
+    ensures first_seeds(b, frames, c0),
+{}
+
+/// Frame-0 capture maintenance across one accepted frames-walk step, mirroring
+/// `capture_maintain`. `old_c0` seeds the frame-0 offset before the step;
+/// `new_c0` is the walk's update: the stepped-from position exactly when this
+/// step appends the FIRST frame, otherwise unchanged. Either way `new_c0` still
+/// seeds frame 0 for the post-step frame sequence.
+pub proof fn first_maintain(b: Seq<u8>, policy: m::Policy, state: m::State, next: m::State,
+    old_c0: nat, cap_pos: nat, new_c0: nat)
+    requires
+        m::step(b, policy, true, false, state) == m::Step::Next(next),
+        first_seeds(b, state.doc.frames, old_c0),
+        cap_pos == state.pos,
+        (state.doc.frames.len() == 0 && next.doc.frames.len() == 1) ==> new_c0 == cap_pos,
+        !(state.doc.frames.len() == 0 && next.doc.frames.len() == 1) ==> new_c0 == old_c0,
+    ensures first_seeds(b, next.doc.frames, new_c0),
+{
+    step_frame_offsets(b, policy, state, next);
+    let sl = state.doc.frames.len();
+    let nl = next.doc.frames.len();
+    assert(nl == sl || nl == sl + 1);
+    if nl >= 1 {
+        if sl == 0 && nl == 1 {
+            assert(next.doc.frames.last() == next.doc.frames[0]);
+            assert(next.doc.frames.last().control_offset == state.pos);
+            assert(new_c0 == next.doc.frames[0].control_offset);
+        } else {
+            assert(sl >= 1);
+            assert(old_c0 == state.doc.frames[0].control_offset);
+            assert(next.doc.frames[0].control_offset == state.doc.frames[0].control_offset);
+            assert(new_c0 == next.doc.frames[0].control_offset);
+        }
+    } else {
+        assert(sl < 1);
+        assert(transport::next_frame(b, old_c0).is_none());
+    }
+}
+
 /// A validated fcTL site is its own next frame: `next_frame` returns the
 /// control offset itself. One unfolding of the boundary branch of `next_frame`.
 pub proof fn fctl_fixed_point(b: Seq<u8>, frame: Frame)

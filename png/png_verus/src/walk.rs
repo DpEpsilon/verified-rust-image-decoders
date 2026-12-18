@@ -105,7 +105,7 @@ pub(crate) open spec fn outcome_view(result: Result<Doc,WalkFail>, events: Event
     }
 }
 
-pub(crate) fn walk(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev: &mut Events, cap: &mut usize) -> (r: Result<Doc,WalkFail>)
+pub(crate) fn walk(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev: &mut Events, cap: &mut usize, cap0: &mut usize) -> (r: Result<Doc,WalkFail>)
     ensures pol.walk_view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
         final(ev).r3==old(ev).r3,final(ev).r4==old(ev).r4,
         outcome_view(r,*final(ev))==crate::document_model::start(b@,pol.walk_view(),
@@ -119,13 +119,14 @@ pub(crate) fn walk(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev: &mu
             && (matches!(entry,Entry::Frames) && !apng_off ==> crate::frame_transport_model::result(b@,doc.view(),crate::frame_transport_model::header_end(b@)))
             && (apng_off ==> crate::frame_transport_model::default_only(doc.view())),Err(_)=>true},
         match r {Ok(doc)=>(matches!(entry,Entry::Frames) && !apng_off)
-            ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat),Err(_)=>true},
+            ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat)
+            && crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*final(cap0) as nat),Err(_)=>true},
 {
     let mut work=crate::work::Work::new();
-    walk_work(b,pol,entry,apng_off,ev,&mut work,cap)
+    walk_work(b,pol,entry,apng_off,ev,&mut work,cap,cap0)
 }
 
-pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev: &mut Events, work: &mut crate::work::Work, cap: &mut usize) -> (r: Result<Doc,WalkFail>)
+pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev: &mut Events, work: &mut crate::work::Work, cap: &mut usize, cap0: &mut usize) -> (r: Result<Doc,WalkFail>)
     ensures crate::work::core_bound(*old(work),*final(work),(16*b.len()+256) as nat),
         pol.walk_view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
         final(ev).r3==old(ev).r3,final(ev).r4==old(ev).r4,
@@ -141,11 +142,16 @@ pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev
             && (apng_off ==> crate::frame_transport_model::default_only(doc.view())),Err(_)=>true},
         // Slice-1 capture: the walk records fcTL1 (or leaves the terminal
         // sentinel) so the iterator seeds frame 0's resume without re-walking.
+        // Phase D capture: `cap0` records fcTL0 (frame 0's own control offset),
+        // so the iterator seeds frame 0's OWN cursor there (O(1) selector work).
         match r {Ok(doc)=>(matches!(entry,Entry::Frames) && !apng_off)
-            ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat),Err(_)=>true},
+            ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat)
+            && crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*final(cap0) as nat),Err(_)=>true},
 {
     hide(crate::frame_capture::successor_seeds);
+    hide(crate::frame_capture::first_seeds);
     *cap=b.len();
+    *cap0=b.len();
     let (ihdr,after_ihdr)=match crate::header::prefix_work(b, work) {
         Err(e)=>return Err(WalkFail::Format(e)),Ok(h)=>h,
     };
@@ -156,7 +162,9 @@ pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev
     proof {
         assert(crate::frame_transport_model::next_frame(b@,b@.len()).is_none());
         assert(doc.frame_ranges@.len() < 2);
+        assert(doc.frame_ranges@.len() < 1);
         crate::frame_capture::seeds_terminal(b@,doc.frame_ranges@,b@.len());
+        crate::frame_capture::first_terminal(b@,doc.frame_ranges@,b@.len());
     }
     loop
         invariant work.seg_steps@==old(work).seg_steps@,old(work).core_steps@<=work.core_steps@<=old(work).core_steps@+16*pos,
@@ -164,7 +172,8 @@ pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev
             ev.r3==old(ev).r3,ev.r4==old(ev).r4,
             pol.walk_view()==crate::document_model::strict() ==> ev.r1==old(ev).r1,
             (matches!(entry,Entry::Frames) && !apng_off)
-                ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*cap as nat),
+                ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*cap as nat)
+                    && crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*cap0 as nat),
             crate::document_model::start(b@,pol.walk_view(),matches!(entry,Entry::Frames),apng_off,old(ev).view())
                 ==crate::document_model::drive(b@,rules.view(),matches!(entry,Entry::Frames),apng_off,state.view(doc,pos,*ev)),
         decreases b.len()-pos,
@@ -175,12 +184,14 @@ pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev
         let frames_before=state.apng.frames;
         let cap_pos=pos;
         let ghost old_cap=*cap as nat;
+        let ghost old_cap0=*cap0 as nat;
         proof {
             assert(s_model.doc.frames==doc.frame_ranges@);
             assert(s_model.pos==cap_pos as nat);
             assert(frames_before as nat==s_model.doc.frames.len());
             if matches!(entry,Entry::Frames) && !apng_off {
                 assert(crate::frame_capture::successor_seeds(b@,s_model.doc.frames,old_cap));
+                assert(crate::frame_capture::first_seeds(b@,s_model.doc.frames,old_cap0));
             }
         }
         match crate::walk_step::run(b,rules,entry,apng_off,&mut pos,&mut doc,&mut state,ev, work) {
@@ -191,6 +202,8 @@ pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev
                         crate::frame_transport_model::start_frames(b@,pol.walk_view(),old(ev).view());
                         crate::frame_capture::done_frame_offsets(b@,rules.view(),s_model,doc.view(),ev.view());
                         assert(doc.view().frames==doc.frame_ranges@);
+                        assert(crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*cap as nat));
+                        assert(crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*cap0 as nat));
                     }
                     if apng_off {crate::frame_transport_model::start_off(b@,pol.walk_view(),matches!(entry,Entry::Frames),old(ev).view());}
                 }
@@ -205,9 +218,14 @@ pub(crate) fn walk_work(b: &[u8], pol: &Policy, entry: Entry, apng_off: bool, ev
                     if frames_before==1 && state.apng.frames==2 {
                         *cap=cap_pos;
                     }
+                    if frames_before==0 && state.apng.frames==1 {
+                        *cap0=cap_pos;
+                    }
                     proof {
                         crate::frame_capture::capture_maintain(b@,rules.view(),s_model,next_model,
                             old_cap,cap_pos as nat,*cap as nat);
+                        crate::frame_capture::first_maintain(b@,rules.view(),s_model,next_model,
+                            old_cap0,cap_pos as nat,*cap0 as nat);
                         assert(next_model.doc.frames==doc.frame_ranges@);
                     }
                 }
@@ -246,13 +264,14 @@ pub(crate) fn still_work(b: &[u8], pol: &Policy, ev: &mut Events, work: &mut cra
             && doc.info.frame_count==doc.frame_ranges@.len(),Err(_)=>true},
 {
     let mut cap_unused=b.len();
-    match walk_work(b,pol,Entry::Still,false,ev, work,&mut cap_unused) {
+    let mut cap0_unused=b.len();
+    match walk_work(b,pol,Entry::Still,false,ev, work,&mut cap_unused,&mut cap0_unused) {
         Ok(doc)=>Ok(doc),Err(WalkFail::Format(e))=>Err(e),Err(WalkFail::Fallback)=>{assert(false);Err(Error::MissingAnimationControl)},
     }
 }
 
 /// The actual constructor walk, including a fresh APNG-off R4 re-walk.
-pub(crate) fn frames(b: &[u8], pol: &Policy, ev: &mut Events, cap: &mut usize) -> (r: Result<Doc,Error>)
+pub(crate) fn frames(b: &[u8], pol: &Policy, ev: &mut Events, cap: &mut usize, cap0: &mut usize) -> (r: Result<Doc,Error>)
     requires old(ev).view()==crate::document_model::no_events(),
     ensures pol.walk_view()==crate::document_model::strict() ==> final(ev).view()==crate::document_model::no_events(),
         data_outcome(r,*final(ev))==crate::model::MWF_p(b@,pol.walk_view()),
@@ -262,15 +281,17 @@ pub(crate) fn frames(b: &[u8], pol: &Policy, ev: &mut Events, cap: &mut usize) -
             && doc.info.frame_count==doc.frame_ranges@.len()
             && (doc.actl.is_some() ==> crate::frame_transport_model::result(b@,doc.view(),crate::frame_transport_model::header_end(b@)))
             && (final(ev).r4 ==> crate::frame_transport_model::default_only(doc.view()))
-            && crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat),Err(_)=>true},
+            && crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat)
+            && crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*final(cap0) as nat),Err(_)=>true},
 {
-    match walk(b,pol,Entry::Frames,false,ev,cap) {
+    match walk(b,pol,Entry::Frames,false,ev,cap,cap0) {
         Ok(doc)=>Ok(doc),Err(WalkFail::Format(e))=>Err(e),Err(WalkFail::Fallback)=> {
             ev.r4=true;
-            match walk(b,pol,Entry::Frames,true,ev,cap) {
+            match walk(b,pol,Entry::Frames,true,ev,cap,cap0) {
                 // The R4 re-walk disables APNG, so its document carries no frames;
-                // the terminal sentinel seeds frame 0 (the Single/default state).
-                Ok(doc)=>{*cap=b.len();proof {assert(crate::model::frame(b@,b@.len()).is_err());}Ok(doc)},Err(WalkFail::Format(e))=>Err(e),
+                // the terminal sentinel seeds both frame 0's cursor and successor
+                // (the Single/default state).
+                Ok(doc)=>{*cap=b.len();*cap0=b.len();proof {assert(crate::model::frame(b@,b@.len()).is_err());}Ok(doc)},Err(WalkFail::Format(e))=>Err(e),
                 Err(WalkFail::Fallback)=>Err(Error::MissingAnimationControl),
             }
         },

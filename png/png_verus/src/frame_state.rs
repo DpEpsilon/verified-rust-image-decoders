@@ -121,30 +121,42 @@ impl FrameState {
                 && if (index as nat)<doc.frame_ranges@.len() {
                     transport::next_frame(b,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset)
                     && cursor as nat<=doc.frame_ranges@[index as int].control_offset
+                    // Phase D positional pin (refinement): frame 0's cursor is
+                    // pinned EXACTLY at its own control offset (fcTL0), so call 0's
+                    // selector does O(1) work. Via fctl_fixed_point this implies the
+                    // two clauses above, so it is a refinement of the GATE-2 wf (see
+                    // frame_capture::positional_refines_existential). No numeric charge.
+                    && (index==0 ==> cursor as nat==doc.frame_ranges@[0].control_offset)
                 } else {transport::next_frame(b,cursor as nat).is_none()},
         }
     }
-    pub(crate) fn new(b: &[u8], doc: &Doc, succ: usize) -> (r: Self)
+    pub(crate) fn new(b: &[u8], doc: &Doc, first: usize, succ: usize) -> (r: Self)
         requires source_document(b@,*doc),
             doc.actl.is_some() ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,succ as nat),
+            doc.actl.is_some() ==> crate::frame_capture::first_seeds(b@,doc.frame_ranges@,first as nat),
         ensures r.wf(b@,*doc),r.single()==doc.actl.is_none(),
             doc.actl.is_some() ==> r.index()==Some(0nat),!r.done(),r.previous()==None,
     {
         hide(Doc::wf);hide(Doc::source_partition);hide(transport::result);
         proof {reveal(source_document);}
         if doc.actl.is_none() {Self {kind:Kind::Single}} else {
-            let c=match frame_at(b,8) {Ok(c)=>c,Err(_)=>{assert(false);return Self {kind:Kind::Done};}};
+            // Phase D: seed frame 0's selector cursor at the captured fcTL0
+            // (`first`) rather than header_end, so call 0 does O(1) selector work.
             proof {
                 source_frame_count(b@,*doc);
                 if doc.frame_ranges@.len()>0 {
+                    // valid_site(frame 0) comes from `result`; the pin
+                    // cursor==control_offset[0] holds because first_seeds pins
+                    // `first` there, and fctl_fixed_point re-derives the old clauses.
                     transport::select_frame(b@,doc.view(),transport::header_end(b@),0);
-                    transport::cursor_monotone(b@,doc.view(),transport::header_end(b@),0);
+                    assert(doc.view().frames==doc.frame_ranges@);
+                    crate::frame_capture::fctl_fixed_point(b@,doc.frame_ranges@[0]);
                 } else {
                     reveal(transport::result);
                     assert(transport::next_frame(b@,b@.len()).is_none());
                 }
             }
-            Self {kind:Kind::Anim {index:0,cursor:c.next,previous:None,successor:succ}}
+            Self {kind:Kind::Anim {index:0,cursor:first,previous:None,successor:succ}}
         }
     }
     /// Select before any pixel work and fuse the receiver immediately. Only

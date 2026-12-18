@@ -15703,7 +15703,8 @@ fn public_preparation_apng_bad_pixel_budget_exactly_2_30_then_zlib(b: &[u8])
     proof {model_apng_bad_pixel_budget_exactly_2_30_then_zlib();}
     let mut events=Events {r1:false,r3:false,r4:false};
     let mut cap=0usize;
-    let prepared=crate::callers::frames(&b,&STRICT,&mut events,&mut cap);
+    let mut cap0=0usize;
+    let prepared=crate::callers::frames(&b,&STRICT,&mut events,&mut cap,&mut cap0);
     match prepared {
         Ok(doc)=>{assert(doc.ihdr.view()==crate::model::Ihdr {width:crate::model::be32(bytes_apng_bad_pixel_budget_exactly_2_30_then_zlib(),16),height:crate::model::be32(bytes_apng_bad_pixel_budget_exactly_2_30_then_zlib(),20),depth:8u8,color_type:6u8,interlace:0u8});
             assert(doc.info.ranges_wf(b.len() as nat)) by {reveal(crate::walk::Doc::wf);}
