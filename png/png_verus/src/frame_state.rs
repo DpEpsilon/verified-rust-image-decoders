@@ -24,7 +24,12 @@ pub(crate) open spec fn previous_fits(previous: Previous,header: crate::model::I
 #[derive(Clone,Copy)]
 pub(crate) enum Kind {
     Single,
-    Anim { index: u32, cursor: usize, previous: Previous },
+    /// `successor` caches frame 1's control offset (fcTL1), captured during the
+    /// constructor walk, so frame 0's reuse resume seeds frame 1 with no IDAT
+    /// re-walk. It is meaningful only on the index-0 record (see `wf`); a pure
+    /// function of (b, frames), so it enriches the re-walk cursor component of
+    /// wf_p rather than adding an enumerated state component.
+    Anim { index: u32, cursor: usize, previous: Previous, successor: usize },
     Done,
 }
 
@@ -109,17 +114,19 @@ impl FrameState {
     pub(crate) open spec fn wf(self, b: Seq<u8>, doc: Doc) -> bool {
         source_document(b,doc) && match self.kind {
             Kind::Done=>true,Kind::Single=>doc.actl.is_none(),
-            Kind::Anim {index,cursor,previous}=>doc.actl.is_some() && index<=doc.info.frame_count
+            Kind::Anim {index,cursor,previous,successor}=>doc.actl.is_some() && index<=doc.info.frame_count
                 && previous_fits(previous,doc.ihdr.view())
                 && previous==crate::iterator_canvas_model::previous(doc.view(),index as nat)
+                && (index==0 ==> crate::frame_capture::successor_seeds(b,doc.frame_ranges@,successor as nat))
                 && if (index as nat)<doc.frame_ranges@.len() {
                     transport::next_frame(b,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset)
                     && cursor as nat<=doc.frame_ranges@[index as int].control_offset
                 } else {transport::next_frame(b,cursor as nat).is_none()},
         }
     }
-    pub(crate) fn new(b: &[u8], doc: &Doc) -> (r: Self)
+    pub(crate) fn new(b: &[u8], doc: &Doc, succ: usize) -> (r: Self)
         requires source_document(b@,*doc),
+            doc.actl.is_some() ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,succ as nat),
         ensures r.wf(b@,*doc),r.single()==doc.actl.is_none(),
             doc.actl.is_some() ==> r.index()==Some(0nat),!r.done(),r.previous()==None,
     {
@@ -137,7 +144,7 @@ impl FrameState {
                     assert(transport::next_frame(b@,b@.len()).is_none());
                 }
             }
-            Self {kind:Kind::Anim {index:0,cursor:c.next,previous:None}}
+            Self {kind:Kind::Anim {index:0,cursor:c.next,previous:None,successor:succ}}
         }
     }
     /// Select before any pixel work and fuse the receiver immediately. Only
@@ -186,11 +193,11 @@ impl FrameState {
         match prior {
             Kind::Done=>Step::Done,
             Kind::Single=>Step::Single,
-            Kind::Anim {index,cursor,previous}=> {
+            Kind::Anim {index,cursor,previous,successor}=> {
                 if index>=doc.info.frame_count {return Step::Done;}
                 proof {source_frame_count(b@,*doc);}
                 proof {activity.record(crate::frame_activity::Site::Select);}
-                Step::Frame(FrameJob::select(b,doc,index,cursor,previous))
+                Step::Frame(FrameJob::select(b,doc,index,cursor,previous,successor))
             },
         }
     }
@@ -198,12 +205,13 @@ impl FrameState {
 
 impl<'a> FrameJob<'a> {
     #[verifier::spinoff_prover]
-    fn select(b: &'a [u8], doc: &Doc, index: u32, cursor: usize, previous: Previous) -> (r: Self)
+    fn select(b: &'a [u8], doc: &Doc, index: u32, cursor: usize, previous: Previous, successor: usize) -> (r: Self)
         requires source_document(b@,*doc),doc.actl.is_some(),index<doc.info.frame_count,
             previous_fits(previous,doc.ihdr.view()),
             previous==crate::iterator_canvas_model::previous(doc.view(),index as nat),
             transport::next_frame(b@,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset),
             cursor<=doc.frame_ranges@[index as int].control_offset,
+            index==0 ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,successor as nat),
         ensures r.wf(b@,*doc),r.index==index,r.previous==previous,
     {
         hide(m::frame_stream);hide(transport::control_record);hide(transport::frame_start);hide(model::mh);
@@ -220,7 +228,19 @@ impl<'a> FrameJob<'a> {
         };
         proof {reveal(transport::control_record);}
         let effective_dispose=if index==0 && control.dispose==2 {1} else {control.dispose};
-        let resume=resume_state(b,doc,index,start,control,effective_dispose);
+        // Reuse (frame 0 is the default image): seed the resume at the captured
+        // successor (fcTL1, or terminal for a sole frame) so frame 1's selector
+        // does not re-walk the IDAT run. Other frames seed at the frame's data
+        // start; finish_job overrides those with the drained reader boundary.
+        let resume_boundary=if index==0 && doc.info.default_is_frame {successor} else {start};
+        proof {
+            if index==0 && doc.info.default_is_frame {
+                source_result(b@,*doc);
+                source_frame_count(b@,*doc);
+                crate::frame_capture::successor_bridge(b@,doc.view(),transport::header_end(b@),successor as nat);
+            }
+        }
+        let resume=resume_state(b,doc,index,resume_boundary,control,effective_dispose);
         proof {reveal(FrameJob::wf);reveal(transport::control_record);}
         Self {index,control,previous,effective_dispose,reader,resume}
     }
@@ -394,7 +414,7 @@ pub(crate) fn resume_state(b: &[u8], doc: &Doc, index: u32, boundary: usize, con
         transport::resume_cursor_wf(b@,doc.view(),transport::header_end(b@),index as nat,boundary as nat);
     }
     FrameState {kind:Kind::Anim {index:index+1,cursor:boundary,
-        previous:Some(((control.x,control.y,control.w,control.h),dispose))}}
+        previous:Some(((control.x,control.y,control.w,control.h),dispose)),successor:0}}
 }
 
 } // verus!

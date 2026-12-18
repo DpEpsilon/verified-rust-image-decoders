@@ -189,7 +189,8 @@ pub fn model_totality(b: &[u8])
     hide(d::MWF_p);hide(inflate_verus::model::Inflate);hide(r::document_data);
     proof {crate::walk_policy::profiles_project_exactly();}
     let mut events=crate::png::Events {r1:false,r3:false,r4:false};
-    let result=crate::callers::frames(b,&STRICT,&mut events);
+    let mut cap=0usize;
+    let result=crate::callers::frames(b,&STRICT,&mut events,&mut cap);
     match result {
         Err(_)=>{},
         Ok(mut doc)=>{
@@ -210,7 +211,7 @@ pub fn model_totality(b: &[u8])
             measure_data(&mut source,&doc.ihdr,doc.ihdr.w,doc.ihdr.h,Ghost(d::entries(doc.view())),ring);
             proof {reveal(r::document_data);assert(r::document_data(b@,doc.view(),STRICT).is_some());}
             if doc.actl.is_some() {
-                let mut state=crate::frame_state::FrameState::new(b,&doc);
+                let mut state=crate::frame_state::FrameState::new(b,&doc,cap);
                 let mut k=0u32;
                 while k<doc.info.frame_count
                     invariant doc.wf(b@),doc.source_partition(),crate::frame_state::source_document(b@,doc),doc.actl.is_some(),

@@ -124,7 +124,8 @@ fn empty_fdat_with_metadata() {
         proof {assert(b@==file());}
         source_lifecycle(&b);
         let mut events=Events {r1:false,r3:false,r4:false};
-        let result=crate::walk::frames(&b,&STRICT,&mut events);
+        let mut cap=0usize;
+        let result=crate::walk::frames(&b,&STRICT,&mut events,&mut cap);
         proof {assert(b@==file());crate::walk_policy::profiles_project_exactly();accepted();assert(result.is_ok());}
         match result {Err(_)=>{},Ok(doc)=> {
             proof {
@@ -156,11 +157,12 @@ fn source_lifecycle(b: &[u8])
     requires b@==file(),b.len()<=crate::limits::MAX_INPUT,crate::limits::MAX_TOTAL_PIXELS>0,
 {
     let mut events=Events {r1:true,r3:true,r4:true};
-    let result=crate::callers::frames(b,&STRICT,&mut events);
+    let mut cap=0usize;
+    let result=crate::callers::frames(b,&STRICT,&mut events,&mut cap);
     proof {crate::walk_policy::profiles_project_exactly();accepted();assert(result.is_ok());}
     match result {Err(_)=>{},Ok(doc)=> {
         proof {assert(events.view()==m::no_events());}
-        let mut state=crate::frame_state::FrameState::new(b,&doc);
+        let mut state=crate::frame_state::FrameState::new(b,&doc,cap);
         let selected=state.begin_next(b,&doc);
         match selected {
             crate::frame_state::Step::Done=>{assert(false);},

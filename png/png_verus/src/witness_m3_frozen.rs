@@ -18,7 +18,7 @@ fn header_container_empty() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
@@ -37,7 +37,7 @@ fn header_container_short_signature() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
@@ -56,7 +56,7 @@ fn header_container_bad_signature() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::BadSignature))));
@@ -75,7 +75,7 @@ fn header_container_signature_only() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
@@ -94,7 +94,7 @@ fn header_container_truncated_ihdr_header() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
@@ -113,7 +113,7 @@ fn header_container_truncated_ihdr_crc() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::TruncatedChunk))));
@@ -132,7 +132,7 @@ fn header_container_first_chunk_not_ihdr() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::MissingIhdr))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::MissingIhdr))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::MissingIhdr))));
@@ -151,7 +151,7 @@ fn header_container_ihdr_length_12() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidChunkLength))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidChunkLength))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidChunkLength))));
@@ -170,7 +170,7 @@ fn header_container_ihdr_crc() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::CrcMismatch))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::CrcMismatch))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::CrcMismatch))));
@@ -189,7 +189,7 @@ fn header_ihdr_width_0() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
@@ -208,7 +208,7 @@ fn header_ihdr_height_0() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
@@ -227,7 +227,7 @@ fn header_ihdr_width_2_31() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidDimensions))));
@@ -246,7 +246,7 @@ fn header_ihdr_depth_3() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
@@ -265,7 +265,7 @@ fn header_ihdr_rgb_depth_4() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
@@ -284,7 +284,7 @@ fn header_ihdr_palette_depth_16() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
@@ -303,7 +303,7 @@ fn header_ihdr_ct_1() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
@@ -322,7 +322,7 @@ fn header_ihdr_ct_5() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
@@ -341,7 +341,7 @@ fn header_ihdr_ct_7() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
@@ -360,7 +360,7 @@ fn header_ihdr_ga_depth_1() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::InvalidColorTypeDepth))));
@@ -379,7 +379,7 @@ fn header_ihdr_compression_1() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedCompressionMethod))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedCompressionMethod))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedCompressionMethod))));
@@ -398,7 +398,7 @@ fn header_ihdr_filter_method_1() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedFilterMethod))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedFilterMethod))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedFilterMethod))));
@@ -417,7 +417,7 @@ fn header_ihdr_interlace_2() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedInterlaceMethod))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedInterlaceMethod))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::UnsupportedInterlaceMethod))));
@@ -436,7 +436,7 @@ fn header_ihdr_width_2_31_1_output() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
@@ -455,7 +455,7 @@ fn header_ihdr_67108865x1_output() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
@@ -474,7 +474,7 @@ fn header_ihdr_8192x8193_output() {
     let mut ev=Events {r1:false,r3:false,r4:false};
     let still=crate::callers::still(&b,&STRICT,&mut ev);
     assert(matches!(still,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
-    let frames=crate::callers::frames(&b,&STRICT,&mut ev);
+    let mut cap=0usize;let frames=crate::callers::frames(&b,&STRICT,&mut ev,&mut cap);
     assert(matches!(frames,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));
     let public_result=crate::png::try_decode_still(&b);
     assert(matches!(public_result,Err(crate::alloc_guard::sites::TryError::Format(Error::OutputTooLarge))));

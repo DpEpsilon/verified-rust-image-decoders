@@ -77,6 +77,7 @@ mod witness_m6_a7_model;
 #[cfg(verus_only)]
 mod witness_m6_m4_a7;
 mod frame_state;
+mod frame_capture;
 mod critical;
 #[cfg(verus_only)]
 pub mod critical_model;
