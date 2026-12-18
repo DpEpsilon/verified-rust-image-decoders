@@ -2206,3 +2206,81 @@ numeric bound for iterator calls is NOT claimed.**
   `gap_sum_bounded` (telescoping of the monotone cursor); the per-frame pixel
   half sums the 972·A terms. Both ingredients landed; wiring them to the
   per-call postcondition is the remaining work.
+
+## M6 T12 GATE 3 Phase E — step-2 plumbing landed (2026-12-18)
+
+**The numeric work counter is now threaded through the whole `png.rs`
+iterator decode path, with NO new ensures yet — a bankable both-target-green
+checkpoint on its own.** Full host **907** and i686 **908** each verify **7,436
+goals, zero errors**, `accepted=True`, against baseline `fc7119b`. The verified
+count is **unchanged** from the baseline (7,436): pure state/ghost threading adds
+no proof obligation, exactly as the plan predicted, so this isolates the
+plumbing from any new bound. Host wall **1,250s**, i686 **1,205s**, `--num-threads
+8`, 256 MiB stacks, default solver limits, pins unchanged. Evidence
+`evidence/direct-gate3-phaseE-step2plumbing-host-0907.json` and
+`-i686-0908.json`, sealed into `evidence/SHA256SUMS`; RUNLOG rows 907/908 (906 =
+NO-CREDIT `--verify-module png` dev probe). No commit or push.
+
+What the plumbing changed, all in `png.rs`:
+- `decode_frame_image` now calls `image::decode_image_work` instead of the
+  counter-discarding `decode_image`, so `work::image_bound` is exposed on the
+  frame decode (the constructor's default-image decode at `with_trace` still
+  uses `decode_image` — that is the `try_new` P-charge, untouched here).
+- A FRESH `work::Work` is created per call inside `next_logged` (one per
+  `try_next`), threaded by `&mut` down `terminal_logged`/`selected_logged` →
+  `completed_selected` → `finish_iteration` → `finish_job` → `draw_selected` →
+  `decode_frame_image`. **Public `try_next` exec signature is unchanged** (its
+  body is still `self.next_logged()`); `next_logged`'s signature is unchanged
+  too (the fresh counter is a local, like the existing `frame_activity::Trace`).
+- Two new `Ghost<nat>` fields on `Frames`, `last_call_core`/`last_call_seg`,
+  record the call's core/segment step delta at the five existing `last_work`
+  record sites (selected OOM, completed format-error, completed success,
+  terminal single, terminal done). They are modelled on `last_work`: neither
+  `iterator_wf`, `strict_iterator_wf` nor `FrameState::wf` references them, and
+  `work_preserves` does not mention them, so they sit OUTSIDE every wf_p
+  predicate — confirmed by both-target green. No owner STOP trigger reached.
+
+No per-call ensures were added, so the **T12 per-call numeric bound is still NOT
+claimed**. Corrected target for the step-2 ensures (adversarial review,
+2026-12-18; THEOREMS.md:123): `steps(call n) ≤ C_CALL·(Δ_n + A_n + A_{n−1} +
+N·[SavedAt_p(b)=Some(n)])`, A_n=0 for a frame not reached, A_{−1}=0, **no
+per-call additive constant** (C_FIXED is charged to `try_new` only). A
+comment-only fix in `frame_work_budget.rs` relabels the σ_n cursor spans as
+selector cursor advances (not literally Δ_n) with the Δ_n relation deferred to
+the step-3 composition; lemma statements and proofs are byte-identical.
+`frame_transport_model.rs` is byte-identical. Zero proof holes, zero frozen-text
+edits, no constant change, no second input pass.
+
+## M6 T12 GATE 3 Phase E — step-2 terminal/fused paths proved zero (2026-12-18)
+
+**The first per-call work-delta ensures landed: the fused, end and single-still
+return paths of `try_next` carry a machine-checked `last_call_core = 0 ∧
+last_call_seg = 0`** — the correct T12 value for a call that decodes no frame
+(A_n = A_{−1} = 0, Δ_n = 0, no SavedAt zero-fill). Full host **910** and i686
+**911** each verify **7,436 goals, zero errors**, `accepted=True`, count
+unchanged (adding ensures conjuncts to existing items adds no verified item).
+Host wall **1,103s**, i686 **1,113s**. Evidence
+`evidence/direct-gate3-phaseE-step2fused-{host-0910,i686-0911}.json`, sealed into
+`evidence/SHA256SUMS`; RUNLOG rows 910/911 (909 = NO-CREDIT probe). No commit.
+
+The bound rides a postcondition beside wf_p, not stored state: `terminal_logged`
+gains `requires old(work).core_steps@ == 0 ∧ old(work).seg_steps@ == 0` (the
+fresh per-call counter, supplied by `next_logged`) and `ensures
+final(self).last_call_core() == 0 ∧ final(self).last_call_seg() == 0` — provable
+because no terminal path advances the counter (the still frame was decoded at
+`try_new`, charged there, not per call). `next_logged` and the public `try_next`
+then export `matches!(r,Ok(None)) ⇒ 0` and `old(self).is_done() ⇒ 0`; the Frame
+arm discharges both vacuously (`selected_logged` never returns `Ok(None)`, and
+`begin_source_observed` routes a done receiver to `Step::Done`). Public
+`try_next` signature unchanged; the new conjuncts sit beside the existing
+`idle(last_work())` observation, outside every wf_p predicate.
+
+**Still NOT claimed — the T12 per-call numeric bound.** Of step 2's paths, only
+the zero-cost returns (fused / end / single-still) are proved. The decode paths
+remain: success (the real `C_CALL·(Δ_n + A_n + A_{n−1})` bound via
+`image_core_fits_ccall`'s 972·A core and the selector `core_steps/seg_steps`
+spans), format error, OOM/SavedAt (the `N` zero-fill term), and the
+disposal/save/normalization accounting. Those re-verify the full `try_next`
+success contract and are the deep cross-module build the council flagged;
+deferred to a later session. Step 3 (P/G `try_new` charge and the σ_n sum wired
+to `gap_sum_bounded`) is unstarted.

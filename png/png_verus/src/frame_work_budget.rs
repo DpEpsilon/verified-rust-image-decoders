@@ -141,14 +141,24 @@ pub proof fn image_core_fits_ccall(
 // astra/fable (round4): "summation is by span disjointness, not a stored
 // potential". The selector cursors are monotone nondecreasing along the call
 // sequence (`frame_transport_model::cursor_monotone`) and bounded by `|b|`, so
-// the per-call selector spans Δ_n = c[n+1] − c[n] are disjoint sub-intervals of
-// [c[0], c[N]) ⊆ [0, |b|]. Their sum therefore *telescopes* to c[N] − c[0] and
-// is bounded by |b| — no stored running counter is needed. These are abstract
-// pure-spec lemmas over a monotone cursor sequence `c`; step 2's per-call
-// postcondition supplies the concrete c[n] from the iterator, and this gives
-// the σ_n input-span sum outside any wf_p-carrying predicate.
+// the per-call SELECTOR CURSOR ADVANCES c[n+1] − c[n] are disjoint sub-intervals
+// of [c[0], c[N]) ⊆ [0, |b|]. Their sum therefore *telescopes* to c[N] − c[0]
+// and is bounded by |b| — no stored running counter is needed. These are
+// abstract pure-spec lemmas over a monotone cursor sequence `c`.
+//
+// CAVEAT (astra, 2026-12-18): a cursor advance c[n+1] − c[n] is NOT literally
+// T12's Δ_n (the compressed bytes charged to call n). They differ: Δ_0 = 0 for
+// an IDAT-based frame 0 while the cursor advance fcTL0→fcTL1 is positive, and
+// the cursor telescope has no IEND endpoint. `gap_sum` is correct and used only
+// as the input-span bound (Σ ≤ |b|); the step-3 composition must RELATE each
+// cursor difference to its Δ_n charge (repeat the boundary for a zero-charge
+// call, supply the final IEND endpoint) rather than equate the two. Step 2's
+// per-call postcondition supplies the concrete c[n] from the iterator; this
+// gives the σ_n input-span sum outside any wf_p-carrying predicate.
 
-/// The summed per-call selector spans along a monotone cursor sequence.
+/// The summed per-call selector cursor advances along a monotone cursor
+/// sequence (the input-span bound; not literally T12's Δ_n — see the caveat
+/// above).
 pub open spec fn gap_sum(c: Seq<nat>, n: nat) -> int
     decreases n,
 {

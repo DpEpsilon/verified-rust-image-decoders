@@ -1148,6 +1148,13 @@ pub struct Frames<'a> {
     history: Ghost<CallHistory>,
     pixel_history: Ghost<CallCanvas>,
     last_work: Ghost<CallWork>,
+    /// Phase E (T12): the numeric core/segment step delta of the LAST call,
+    /// modelled on `last_work` (an erased two-state observation), recorded at
+    /// the same per-call sites. NEITHER `iterator_wf`/`strict_iterator_wf` nor
+    /// `FrameState::wf` references these, so they sit OUTSIDE every wf_p
+    /// predicate (a numeric charge inside wf_p is an owner STOP trigger).
+    last_call_core: Ghost<nat>,
+    last_call_seg: Ghost<nat>,
     log: Tracked<AllocLog>,
     base: Events,
     state: FrameState,
@@ -1172,6 +1179,8 @@ impl<'a> Frames<'a> {
     pub closed spec fn restore_reference(&self) -> Option<Seq<u8>> {self.snapshot@}
     pub closed spec fn canvas_trace(&self) -> canvas_model::Trace {self.pixel_history@}
     pub closed spec fn last_work(&self) -> crate::frame_activity::Work {self.last_work@}
+    pub closed spec fn last_call_core(&self) -> nat {self.last_call_core@}
+    pub closed spec fn last_call_seg(&self) -> nat {self.last_call_seg@}
     pub closed spec fn previous_control(&self) -> Option<((u32,u32,u32,u32),u8)> {self.state.previous()}
     closed spec fn pixel_conditions(&self) -> bool {
         canvas_model::wf(self.b@,self.doc.view(),self.pol,self.pixel_history@)
@@ -1464,7 +1473,8 @@ impl<'a> Frames<'a> {
         {
             let tracked log=crate::alloc_guard::new_log();
             let r=Self {b,pol,doc,raw,canvas,saved:None,snapshot:Ghost(None),history:Ghost(iterdata::initial()),
-                pixel_history:Ghost(canvas_model::empty(original_pixels)),last_work:Ghost(crate::frame_activity::zero()),log:Tracked(log),base,state};
+                pixel_history:Ghost(canvas_model::empty(original_pixels)),last_work:Ghost(crate::frame_activity::zero()),
+                last_call_core:Ghost(0nat),last_call_seg:Ghost(0nat),log:Tracked(log),base,state};
             proof {
                 if paint::initial_canvas(b@,original_doc,pol,original_pixels) {
                     canvas_model::initial(b@,r.doc.view(),pol,original_pixels);
@@ -2011,6 +2021,8 @@ impl<'a> Frames<'a> {
             old(self).is_done() ==> matches!(r,Ok(None)) && final(self).log_view()==old(self).log_view(),
             old(self).saved_present() ==> final(self).saved_present() && final(self).log_view()==old(self).log_view(),
             matches!(r,Err(TryError::OutOfMemory(_))) ==> crate::alloc_guard::sites::log_tied(r,final(self).log_view()),
+            matches!(r,Ok(None)) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
     {
         self.next_logged()
     }
@@ -2123,7 +2135,7 @@ impl<'a> Frames<'a> {
 
     /// Weak selected-image continuation: preserve layout and source metadata.
     #[verifier::spinoff_prover]
-    fn draw_selected(&mut self,job: crate::frame_state::FrameJob<'a>,out_boundary: &mut usize,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>) -> (r: Result<Events,TryError>)
+    fn draw_selected(&mut self,job: crate::frame_state::FrameJob<'a>,out_boundary: &mut usize,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<Events,TryError>)
         requires old(self).strict_events_wf(),
             old(self).source_wf(),old(self).buffers_wf(),old(self).state.done(),job.wf(old(self).b@,old(self).doc),
             job.effective_dispose==2 ==> old(self).snapshot@==Some(old(self).canvas@)
@@ -2180,7 +2192,7 @@ impl<'a> Frames<'a> {
                     let mut sink=Sink::canvas(&mut self.canvas,w,f.x,f.y,f.w,f.h,f.blend==1);
                     proof {crate::layout_model::raw_dimensions(self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
                         f.w as nat,f.h as nat,w as nat,h as nat);}
-                    let decoded=decode_frame_image(&self.doc,self.b,&mut src,&mut self.raw,f.w,f.h,&self.pol,&mut fev,&mut sink,Tracked(activity));
+                    let decoded=decode_frame_image(&self.doc,self.b,&mut src,&mut self.raw,f.w,f.h,&self.pol,&mut fev,&mut sink,Tracked(activity),work);
                     proof {assert(iterdata::frame_data(self.b@,self.doc.view(),self.pol,job.index as nat)==Some(decoded));}
                     let ghost after=sink.pixels();
                     sink.finish();
@@ -2206,7 +2218,7 @@ impl<'a> Frames<'a> {
     }
 
     /// Paint/dispose state composition is separate from the allocation-log query.
-    fn finish_job(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>) -> (r: Result<Events,TryError>)
+    fn finish_job(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<Events,TryError>)
         requires old(self).strict_events_wf(),
             old(self).source_wf(),old(self).allocation_wf(),crate::alloc_guard::all_ok(old(self).log_view()),old(self).buffers_wf(),old(self).state.done(),job.wf(old(self).b@,old(self).doc),
             old(self).restores_previous(job.previous),
@@ -2244,7 +2256,7 @@ impl<'a> Frames<'a> {
         proof {activity.record(crate::frame_activity::Site::DisposeSave);}
         self.dispose_and_save(job.previous,(f.x,f.y,f.w,f.h),job.effective_dispose);
         let mut bnd=0usize;
-        let events=match self.draw_selected(job,&mut bnd,Tracked(activity)) {Ok(events)=>events,Err(e)=>return Err(e)};
+        let events=match self.draw_selected(job,&mut bnd,Tracked(activity),work) {Ok(events)=>events,Err(e)=>return Err(e)};
         proof {
             if reuse {
                 let zero=Seq::new(original.len(),|j: int| 0u8);
@@ -2266,7 +2278,7 @@ impl<'a> Frames<'a> {
     }
 
     /// Keep per-position paint-model terms out of the cumulative-log query.
-    fn finish_iteration(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>) -> (r: Result<Events,TryError>)
+    fn finish_iteration(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<Events,TryError>)
         requires old(self).strict_events_wf(),
             old(self).source_wf(),old(self).allocation_wf(),crate::alloc_guard::all_ok(old(self).log_view()),old(self).buffers_wf(),old(self).state.done(),job.wf(old(self).b@,old(self).doc),
             old(self).restores_previous(job.previous),
@@ -2293,11 +2305,11 @@ impl<'a> Frames<'a> {
                 None=>false,
             },
     {
-        self.finish_job(job,Tracked(activity))
+        self.finish_job(job,Tracked(activity),work)
     }
 
     #[verifier::spinoff_prover]
-    fn selected_logged(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,Ghost(prior_receiver): Ghost<Frames<'a>>)
+    fn selected_logged(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,Ghost(prior_receiver): Ghost<Frames<'a>>,work: &mut crate::work::Work)
         -> (r: Result<Option<FrameView<'_>>,TryError>)
         requires prior_receiver.strict_events_wf(),
             prior_receiver.pixel_wf(),old(self).source_wf(),old(self).buffers_wf(),old(self).allocation_wf(),old(self).state.done(),
@@ -2395,15 +2407,15 @@ impl<'a> Frames<'a> {
                         }
                     }
                 }
-                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());Frames::work_preserves(before_work,*self);}
+                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);}
                 return Err(e);
                 }}
                 proof {self.allocation_context();assert(crate::alloc_guard::all_ok(self.log_view()));}
-                self.completed_selected(job,Tracked(activity),Ghost(prior_receiver))
+                self.completed_selected(job,Tracked(activity),Ghost(prior_receiver),work)
     }
 
     #[verifier::spinoff_prover]
-    fn completed_selected(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,Ghost(prior_receiver): Ghost<Frames<'a>>)
+    fn completed_selected(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,Ghost(prior_receiver): Ghost<Frames<'a>>,work: &mut crate::work::Work)
         -> (r: Result<Option<FrameView<'_>>,TryError>)
         requires prior_receiver.strict_events_wf(),
             prior_receiver.pixel_wf(),old(self).source_wf(),old(self).buffers_wf(),old(self).allocation_wf(),old(self).state.done(),
@@ -2472,7 +2484,7 @@ impl<'a> Frames<'a> {
             iterdata::history_context(self.b@,self.doc.view(),self.pol,prior_history);
             job.storage_context(self.b@,self.doc);job.reuse_data_context(self.b@,self.doc,self.pol);
         }
-                let painted=self.finish_iteration(job,Tracked(activity));
+                let painted=self.finish_iteration(job,Tracked(activity),work);
                 proof {iterdata::result_context(self.b@,self.doc.view(),self.pol,job.index as nat,painted);}
                 let fev=match painted {Ok(ev)=>ev,Err(e)=>{
                     let ghost fault=e.arrow_Format_0();
@@ -2483,7 +2495,7 @@ impl<'a> Frames<'a> {
                     self.history=Ghost(next_history);Frames::history_preserves_state(before_history_update,*self);Frames::compose_call(prior_receiver,*self,iterdata::Call::Format(fault));Frames::pixels_idle(prior_receiver,*self);self.bind_strict();
                     self.complete_call(prior_receiver,crate::frame_equivalence::Call::Format(fault));
                 }
-                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());Frames::work_preserves(before_work,*self);}
+                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);}
                 return Err(e);
                 }};
                 proof {
@@ -2508,15 +2520,16 @@ impl<'a> Frames<'a> {
                     self.complete_call(prior_receiver,crate::frame_equivalence::Call::Frame(crate::frame_model::Frame {
                         rgba:self.canvas@,rect:composite::rect(f.x,f.y,f.w,f.h),delay:Some((f.delay_num,f.delay_den)),dispose:f.dispose,blend:f.blend}));
                 }
-                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());Frames::work_preserves(before_work,*self);}
+                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);}
                 Ok(Some(FrameView {rgba:&self.canvas,rect:(f.x,f.y,f.w,f.h),delay:Some((f.delay_num,f.delay_den)),
                     dispose:f.dispose,blend:f.blend,recovered:fev.any(),events:fev}))
     }
 
     #[verifier::spinoff_prover]
-    fn terminal_logged(&mut self,single: bool,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,Ghost(prior_receiver): Ghost<Frames<'a>>)
+    fn terminal_logged(&mut self,single: bool,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,Ghost(prior_receiver): Ghost<Frames<'a>>,work: &mut crate::work::Work)
         -> (r: Result<Option<FrameView<'_>>,TryError>)
-        requires prior_receiver.strict_events_wf(),
+        requires old(work).core_steps@==0,old(work).seg_steps@==0,
+            prior_receiver.strict_events_wf(),
             prior_receiver.pixel_wf(),old(self).source_wf(),old(self).buffers_wf(),old(self).allocation_wf(),old(self).state.done(),
             prior_receiver.source_wf(),prior_receiver.buffers_wf(),prior_receiver.initial_wf(),prior_receiver.allocation_wf(),prior_receiver.default_data_ok(),prior_receiver.iterator_wf(),
             old(self).doc==prior_receiver.doc,old(self).b==prior_receiver.b,old(self).pol==prior_receiver.pol,old(self).base==prior_receiver.base,
@@ -2531,6 +2544,7 @@ impl<'a> Frames<'a> {
             !matches!(prior_receiver.history_view().phase,iterdata::Phase::Active) ==> final(self).history_view().phase==prior_receiver.history_view().phase,
             prior_receiver.model_policy()==STRICT ==> crate::frame_equivalence::Prog_ITER(prior_receiver.model_input(),prior_receiver.model_document(),prior_receiver.history_view(),crate::frame_equivalence::native_call(r),final(self).log_view()),
             final(self).last_work()==old(activity).view(),
+            final(self).last_call_core()==0,final(self).last_call_seg()==0,
             prior_receiver.model_policy()==STRICT ==> crate::frame_equivalence::call_eq(prior_receiver.model_input(),prior_receiver.model_document(),prior_receiver.history_view(),crate::frame_equivalence::native_call(r)),
             final(self).strict_wf(),
             final(self).pixel_wf(),
@@ -2600,7 +2614,7 @@ impl<'a> Frames<'a> {
                     self.complete_call(prior_receiver,crate::frame_equivalence::Call::Frame(crate::frame_model::Frame {
                         rgba:self.canvas@,rect:composite::rect(0,0,w,h),delay:None,dispose:0,blend:0}));
                 }
-                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());Frames::work_preserves(before_work,*self);}
+                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);}
                 Ok(Some(FrameView {rgba:&self.canvas,rect:(0,0,w,h),delay:None,dispose:0,blend:0,recovered:self.base.any(),events:self.base}))
         }else{
                 let ghost next_history=if matches!(prior_history.phase,iterdata::Phase::Active) {iterdata::History {calls:prior_history.calls+1,returned:prior_history.returned,phase:iterdata::Phase::Iend}}else{iterdata::History {calls:prior_history.calls+1,..prior_history}};
@@ -2610,7 +2624,7 @@ impl<'a> Frames<'a> {
                     self.history=Ghost(next_history);Frames::history_preserves_state(before_history_update,*self);Frames::compose_call(prior_receiver,*self,iterdata::Call::End);Frames::pixels_idle(prior_receiver,*self);self.bind_strict();
                     self.complete_call(prior_receiver,crate::frame_equivalence::Call::End);
                 }
-                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());Frames::work_preserves(before_work,*self);}
+                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);}
                 Ok(None)
         }
     }
@@ -2660,13 +2674,19 @@ impl<'a> Frames<'a> {
             final(self).log_view()==old(self).log_view()+if old(self).saved_call() && old(self).saved.is_none()
                 {seq![(AllocSite::Saved,old(self).canvas@.len(),final(self).saved.is_some())]}
                 else {Seq::<(AllocSite,nat,bool)>::empty()},
+            matches!(r,Ok(None)) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
     {
         let ghost prior_receiver=*self;
         let tracked mut activity=crate::frame_activity::Trace::new();
+        // Phase E (T12): a FRESH numeric work counter per call, threaded down
+        // the decode chain (no stored charge state). Its two-state delta is the
+        // erased per-call observation recorded into `last_call_core/seg`.
+        let mut work=crate::work::Work::new();
         match self.begin_source_observed(Tracked(&mut activity)) {
-            Step::Done=>self.terminal_logged(false,Tracked(&mut activity),Ghost(prior_receiver)),
-            Step::Single=>self.terminal_logged(true,Tracked(&mut activity),Ghost(prior_receiver)),
-            Step::Frame(job)=>self.selected_logged(job,Tracked(&mut activity),Ghost(prior_receiver)),
+            Step::Done=>self.terminal_logged(false,Tracked(&mut activity),Ghost(prior_receiver),&mut work),
+            Step::Single=>self.terminal_logged(true,Tracked(&mut activity),Ghost(prior_receiver),&mut work),
+            Step::Frame(job)=>self.selected_logged(job,Tracked(&mut activity),Ghost(prior_receiver),&mut work),
         }
     }
 
@@ -2677,6 +2697,7 @@ impl<'a> Frames<'a> {
 fn decode_frame_image<S: inflate_verus::Segments>(
     doc: &Doc,b: &[u8],src: &mut S,raw: &mut [u8],w: u32,h: u32,
     pol: &Policy,ev: &mut Events,sink: &mut Sink<'_>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,
+    work: &mut crate::work::Work,
 ) -> (result: Result<(),Error>)
     requires doc.wf(b@),doc.ihdr.ct==3 ==> doc.plte.is_some(),doc.ihdr.wf(),1<=w<=doc.ihdr.w,1<=h<=doc.ihdr.h,
         old(src).wf(),old(src).pos()==0,old(sink).wf(w,h),
@@ -2704,7 +2725,7 @@ fn decode_frame_image<S: inflate_verus::Segments>(
     hide(Doc::wf);hide(inflate_verus::model::Inflate);
     let ghost z=src.concat();
     proof {activity.record(crate::frame_activity::Site::Decode);}
-    let result=decode_image(doc,b,src,raw,w,h,pol,ev,sink);
+    let result=crate::image::decode_image_work(doc,b,src,raw,w,h,pol,ev,sink,work);
     proof {
         if *pol==STRICT && result.is_ok() {
             crate::still_recovery::reject_inert(raster::inflated(z,crate::image::raster_context(*doc,w,h,*pol),*pol).out,
