@@ -8,9 +8,11 @@ use crate::{document_model as m, walk_model as names};
 verus! {
 
 pub(crate) fn run(b: &[u8], rules: Rules, entry: Entry, apng_off: bool,
-    pos: &mut usize, doc: &mut Doc, state: &mut State, ev: &mut Events) -> (r: Result<bool,WalkFail>)
+    pos: &mut usize, doc: &mut Doc, state: &mut State, ev: &mut Events, work: &mut crate::work::Work) -> (r: Result<bool,WalkFail>)
     requires old(state).wf(*old(doc),b@),*old(pos)<=b.len(),
-    ensures rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
+    ensures crate::work::core_bound(*old(work),*final(work),(8*((b.len()-*old(pos)) as nat)+64) as nat),
+        r.is_ok() ==> final(work).core_steps@<=old(work).core_steps@+8*((*final(pos)-*old(pos)) as nat)+64,
+        rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
         *final(pos)<=b.len(),
         crate::walk_own::result_view(r,*final(doc),*final(state),*final(pos),*final(ev))
             ==m::step(b@,rules.view(),matches!(entry,Entry::Frames),apng_off,
@@ -25,7 +27,7 @@ pub(crate) fn run(b: &[u8], rules: Rules, entry: Entry, apng_off: bool,
 {
     let ghost original=state.view(*doc,*pos,*ev);
     proof {m::step_progress(b@,rules.view(),matches!(entry,Entry::Frames),apng_off,original);reveal(m::step);}
-    let candidate=match critical::read(b,*pos,state.idat,rules.allow_eof_iend) {
+    let candidate=match critical::read_work(b,*pos,state.idat,rules.allow_eof_iend, work) {
         Err(e)=>return Err(WalkFail::Format(e)),Ok(c)=>c,
     };
     let c=candidate.chunk;
@@ -48,15 +50,16 @@ pub(crate) fn run(b: &[u8], rules: Rules, entry: Entry, apng_off: bool,
         CrcAction::Keep=>{},
     }
     proof {if matches!(kind,Kind::Idat) {assert(chunk_offset+8==c.data);}}
-    ordered(b,rules,static_frames,kind,anc,c.data,c.len,chunk_offset,*pos,doc,state,ev)
+    ordered(b,rules,static_frames,kind,anc,c.data,c.len,chunk_offset,*pos,doc,state,ev, work)
 }
 
 fn ordered(b: &[u8], rules: Rules, static_frames: bool, kind: Kind, anc: bool,
     base: usize, length: usize, chunk_offset: usize, pos: usize,
-    doc: &mut Doc, state: &mut State, ev: &mut Events) -> (r: Result<bool,WalkFail>)
+    doc: &mut Doc, state: &mut State, ev: &mut Events, work: &mut crate::work::Work) -> (r: Result<bool,WalkFail>)
     requires old(state).wf(*old(doc),b@),pos<=b.len(),base<=b.len(),length<=b.len()-base,
         matches!(kind,Kind::Idat) ==> chunk_offset+8==base,
-    ensures rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
+    ensures crate::work::core_bound(*old(work),*final(work),(4*length+64) as nat),
+        rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
         crate::walk_own::result_view(r,*final(doc),*final(state),pos,*final(ev))
         ==m::ordered(b@,rules.view(),static_frames,old(state).view(*old(doc),pos,*old(ev)),
             kind.view(),anc,base as nat,length as nat),
@@ -78,7 +81,7 @@ fn ordered(b: &[u8], rules: Rules, static_frames: bool, kind: Kind, anc: bool,
         assert(state.wf(*doc,b@));
         if matches!(kind,Kind::Idat) {assert(chunk_offset+8==base);}
     }
-    crate::walk_own::run(b,base,size,chunk_offset,pos,kind,rules,static_frames,doc,state,ev)
+    crate::walk_own::run(b,base,size,chunk_offset,pos,kind,rules,static_frames,doc,state,ev, work)
 }
 
 } // verus!

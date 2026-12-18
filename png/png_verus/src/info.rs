@@ -179,8 +179,36 @@ pub(crate) fn parse_and_store(info: &mut Info, kind: crate::kind::Kind,
         }
     },
 {
+    let mut work=crate::work::Work::new();
+    parse_and_store_work(info,kind,b,base,size,entries,&mut work)
+}
+
+pub(crate) fn parse_and_store_work(info: &mut Info, kind: crate::kind::Kind,
+    b: &[u8], base: usize, size: usize, entries: usize, work: &mut crate::work::Work) -> (r: Result<Option<(usize,usize)>,crate::png::Error>)
+    requires base<=b.len(),size<=b.len()-base,entries<=256,
+        crate::model::valid_depth(old(info).color_type,old(info).bit_depth),
+    ensures crate::work::core_bound(*old(work),*final(work),(4*size+64) as nat),
+        old(info).ranges_wf(b.len() as nat) ==> final(info).ranges_wf(b.len() as nat),
+        old(info).repr_wf() ==> final(info).repr_wf(),
+    {
+        let parsed=values::parse(kind.view(),b@.subrange(base as int,base as int+size as int),
+            old(info).color_type,old(info).bit_depth,entries as nat);
+        match r {
+            Err(e)=>*final(info)==*old(info) && parsed==values::Outcome::Error(e),
+            Ok(profile)=>exists|value: values::Value| parsed==values::Outcome::Value(value) && {
+                let before=m::Doc {ihdr:old(info).view().header,plte:None,trns:None,iccp:None,actl:None,
+                    info:old(info).view(),idat:Seq::empty(),frames:Seq::empty()};
+                let after=m::store(before,value,base as nat);
+                final(info).view()==after.info && match profile {
+                    None=>after.iccp.is_none(),Some((start,count))=>after.iccp==Some(Range {offset:start as nat,len:count as nat})
+                        && start<=b.len() && count<=b.len()-start,
+                }
+            },
+        }
+    },
+{
     let d=&b[base..base+size];
-    let value=match crate::metadata::parse(kind,d,info.color_type,info.bit_depth,entries) {
+    let value=match crate::metadata::parse_work(kind,d,info.color_type,info.bit_depth,entries, work) {
         Err(e)=>return Err(e),Ok(v)=>v,
     };
     proof {parsed_compatible(*info,value,kind.view(),d@,entries as nat);}

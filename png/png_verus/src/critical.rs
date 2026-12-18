@@ -38,6 +38,18 @@ pub(crate) fn read(b: &[u8], p: usize, idat: u8, allow_eof: bool) -> (r: Result<
             && (c.synthetic@ ==> idat > 0 && allow_eof),
     },
 {
+    let mut work=crate::work::Work::new();
+    read_work(b,p,idat,allow_eof,&mut work)
+}
+
+pub(crate) fn read_work(b: &[u8], p: usize, idat: u8, allow_eof: bool, work: &mut crate::work::Work) -> (r: Result<Candidate,Error>)
+    ensures crate::work::core_bound(*old(work),*final(work),(match r {Ok(c)=>if c.synthetic@ {0nat}else{c.chunk.len as nat+4},Err(_)=>0nat}) as nat),
+        match r {
+        Err(e) => m::read(b@,p as nat,phase_view(idat),allow_eof) == Err(e),
+        Ok(c) => c.wf(b@,p as nat) && m::read(b@,p as nat,phase_view(idat),allow_eof) == Ok(c.view())
+            && (c.synthetic@ ==> idat > 0 && allow_eof),
+    },
+{
     if p == b.len() {
         if idat > 0 && allow_eof {
             let ty = [b'I',b'E',b'N',b'D'];
@@ -46,7 +58,7 @@ pub(crate) fn read(b: &[u8], p: usize, idat: u8, allow_eof: bool) -> (r: Result<
                 kind:Kind::Iend, synthetic:Ghost(true) })
         } else { Err(Error::MissingIend) }
     } else {
-        let c = match framing::chunk_at(b,p) { Ok(c) => c, Err(e) => return Err(e) };
+        let c = match framing::chunk_at_work(b,p, work) { Ok(c) => c, Err(e) => return Err(e) };
         let kind = kind_of(&c.ty);
         Ok(Candidate { chunk:c, kind, synthetic:Ghost(false) })
     }

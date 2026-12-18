@@ -132,6 +132,10 @@ fn empty_fdat_with_metadata() {
                 assert(doc.info.frame_count==1 && !doc.info.default_is_frame);
                 assert(crate::frame_transport_model::header_end(b@)==33);
             }
+            proof {
+                crate::frame_transport_model::select_frame(b@,doc.view(),crate::frame_transport_model::header_end(b@),0);
+                crate::frame_transport_model::cursor_monotone(b@,doc.view(),crate::frame_transport_model::header_end(b@),0);
+            }
             let control=crate::reader::next_selected_fctl(&b,&doc,0,33);
             proof {assert(control==Some(65usize));}
             let mut reader=crate::reader::FdatReader::for_frame(&b,&doc,0,103);

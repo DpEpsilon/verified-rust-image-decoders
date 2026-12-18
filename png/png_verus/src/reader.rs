@@ -77,10 +77,16 @@ impl<'a> DataReader<'a> {
         requires after.source_frame()==before.source_frame(),
         ensures after.preserves_noncursor(before),
     {}
+    /// Draining a reader never moves its start cursor: its backing frame
+    /// (b,start,fdat) is immutable, so start_pos is carried across a decode.
+    pub(crate) proof fn start_pos_preserved(before: Self,after: Self)
+        requires after.source_frame()==before.source_frame(),
+        ensures after.start_pos()==before.start_pos(),after.bytes()==before.bytes(),
+    {}
     fn at(b: &'a [u8], start: usize, fdat: bool) -> (r: Self)
         requires b.len() <= SEGMENT_BYTES_MAX,
         ensures r.wf(), r.pos() == 0, r.seg_steps() == 0, r.core_steps() == 0,
-            r.seg_index()==0,r.advance_rank()==0,
+            r.seg_index()==0,r.advance_rank()==0,r.start_pos()==start as nat,r.bytes()==b@,
             r.concat() == reader_bytes(b@, start as nat, fdat),
             r.seg_count()==reader_count(b@,start as nat,fdat),
             r.seg_count() == reader_count(b@, start as nat, fdat),
@@ -109,9 +115,10 @@ impl<'a> DataReader<'a> {
         requires doc.wf(b@),crate::transport_model::idat_result(b@,doc.view()),b.len()<=crate::limits::MAX_INPUT,
         ensures r.wf(),r.pos()==0,r.seg_steps()==0,r.core_steps()==0,r.seg_index()==0,r.advance_rank()==0,
             crate::document_model::default_stream(b@,doc.view())==Some(r.concat()),
-            r.seg_count()==doc.idat_ranges@.len(),12*r.seg_count()<=b.len(),
+            r.seg_count()==doc.idat_ranges@.len(),12*r.seg_count()<=b.len(),r.concat().len()<=b.len(),
     {
         proof {
+            model::reader_shape(b@,doc.idat_first as nat,false);
             crate::limits::caps_ok();
             assert(doc.idat_first==crate::transport_model::first_cursor(doc.idat_ranges@));
         }
@@ -125,6 +132,7 @@ impl<'a> DataReader<'a> {
             index>0 || !doc.info.default_is_frame,
             start==frame::frame_start(b@,doc.frame_ranges@[index as int]),
         ensures r.wf(),r.pos()==0,r.seg_steps()==0,r.core_steps()==0,r.seg_index()==0,r.advance_rank()==0,
+            r.start_pos()==start as nat,r.bytes()==b@,
             crate::document_model::frame_stream(b@,doc.view(),index as nat)==Some(r.concat()),
             r.seg_count()==reader_count(b@,start as nat,true),12*r.seg_count()<=b.len(),
             match doc.frame_ranges@[index as int].source {Source::Idat=>false,Source::Fdat(ranges)=>r.seg_count()>=ranges.len()},
@@ -142,11 +150,49 @@ impl<'a> DataReader<'a> {
     pub(crate) fn new_fdat(b: &'a [u8], start: usize) -> (r: Self)
         requires b.len() <= SEGMENT_BYTES_MAX,
         ensures r.wf(), r.pos() == 0, r.seg_steps() == 0, r.core_steps() == 0,
-            r.seg_index()==0,r.advance_rank()==0,
+            r.seg_index()==0,r.advance_rank()==0,r.start_pos()==start as nat,r.bytes()==b@,
             r.concat() == reader_bytes(b@, start as nat, true),
             r.seg_count()==reader_count(b@,start as nat,true),
             12 * r.seg_count() <= b.len(),
     { Self::at(b, start, true) }
+
+    /// Spec view of the backing bytes, for boundary()'s next_frame contract.
+    pub(crate) closed spec fn bytes(&self) -> Seq<u8> { self.b@ }
+    /// Spec view of the reader's start cursor.
+    pub(crate) closed spec fn start_pos(&self) -> nat { self.start as nat }
+    /// Spec view of the reader's current forward boundary (self.next).
+    pub(crate) closed spec fn next_pos(&self) -> nat { self.next as nat }
+
+    /// At every reachable reader state the forward boundary preserves the frame
+    /// walk: next_frame is invariant from start to next. Carried as a state_wf
+    /// conjunct (base: next==start; step: each advance crosses a non-boundary
+    /// chunk, reader_chunk_next_frame).
+    pub(crate) proof fn reader_next_frame(&self)
+        requires self.wf(),
+        ensures frame::next_frame(self.bytes(), self.next_pos())
+            == frame::next_frame(self.bytes(), self.start_pos()),
+    { assert(self.state_wf()); }
+
+    /// Carry the data reader's final chunk boundary forward. The returned
+    /// position selects the same next fcTL as the reader's start, so a later
+    /// selector resuming here lands on the next frame without re-walking this
+    /// frame's data chunks.
+    pub(crate) fn boundary(&self) -> (q: usize)
+        requires self.wf(),
+        ensures q as nat == self.next_pos(),
+            frame::next_frame(self.bytes(), q as nat)
+                == frame::next_frame(self.bytes(), self.start_pos()),
+            q as nat <= self.bytes().len()
+                || frame::next_frame(self.bytes(), q as nat).is_none(),
+    {
+        proof {
+            self.reader_next_frame();
+            if self.next as nat > self.b@.len() {
+                frame::next_frame_oob(self.b@, self.next as nat);
+            }
+        }
+        self.next
+    }
 }
 
 impl<'a> Segments for DataReader<'a> {
@@ -165,6 +211,7 @@ impl<'a> Segments for DataReader<'a> {
         && self.source@ == reader_bytes(self.b@, self.start as nat, self.fdat)
         && self.total@ == reader_count(self.b@, self.start as nat, self.fdat)
         && self.source@.len() <= SEGMENT_BYTES_MAX
+        && frame::next_frame(self.b@, self.next as nat) == frame::next_frame(self.b@, self.start as nat)
         && if self.done {
             self.entered@ == self.total@ && self.source@ == self.prefix@
         } else {
@@ -209,6 +256,8 @@ impl<'a> Segments for DataReader<'a> {
                 proof {
                     assert(self.source@ =~= self.prefix@ + self.b@.subrange(self.pos as int, self.end as int)
                         + reader_bytes(self.b@, self.next as nat, self.fdat));
+                    assert(frame::next_frame(self.b@, self.next as nat)
+                        == frame::next_frame(self.b@, self.start as nat));
                     assert(self.state_wf());
                 }
                 return Some(x);
@@ -227,6 +276,9 @@ impl<'a> Segments for DataReader<'a> {
                                 + reader_bytes(self.b@, next as nat, self.fdat));
                         assert(self.source@ =~= self.prefix@ + self.b@.subrange(begin as int, end as int)
                             + reader_bytes(self.b@, next as nat, self.fdat));
+                        frame::reader_chunk_next_frame(self.b@, self.next as nat, self.fdat);
+                        assert(frame::next_frame(self.b@, next as nat)
+                            == frame::next_frame(self.b@, self.start as nat));
                     }
                     self.pos = begin;
                     self.end = end;
@@ -264,7 +316,8 @@ pub(crate) fn next_fctl(b: &[u8], start: usize) -> (r: Option<usize>)
 /// framing/length/CRC facts inherited from the successful walk, not rescanned.
 pub(crate) fn next_selected_fctl(b: &[u8], doc: &crate::walk::Doc, index: u32, cursor: usize) -> (r: Option<usize>)
     requires doc.wf(b@),frame::result(b@,doc.view(),frame::header_end(b@)),index<doc.frame_ranges@.len(),
-        cursor==frame::cursor_for(b@,doc.frame_ranges@,frame::header_end(b@),index as nat),
+        frame::next_frame(b@,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset),
+        cursor<=doc.frame_ranges@[index as int].control_offset,
     ensures r.is_some(),r.unwrap()<b.len(),r.unwrap()==doc.frame_ranges@[index as int].control_offset,
         frame::valid_site(b@,doc.frame_ranges@[index as int]),
 {

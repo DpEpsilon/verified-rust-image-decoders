@@ -43,21 +43,23 @@ impl Value {
     }
 }
 
-fn keyword_method(d: &[u8], error: Error) -> (r: Result<(usize, usize, usize), Error>)
-    ensures match r {
+fn keyword_method(d: &[u8], error: Error, work: &mut crate::work::Work) -> (r: Result<(usize, usize, usize), Error>)
+    ensures crate::work::core_bound(*old(work),*final(work),(2*d.len()) as nat),
+        match r {
         Err(e) => m::keyword_method(d@,error) == Err(e),
         Ok((z,start,len)) => m::keyword_method(d@,error) == Ok((z as nat,start as nat,len as nat))
             && z < d.len() && start == z + 2 && start <= d.len() && len == d.len() - start,
     },
 {
-    let z = match split_keyword(d,error) { Ok(z) => z, Err(e) => return Err(e) };
+    let z = match crate::keywords::split_keyword_work(d,error, work) { Ok(z) => z, Err(e) => return Err(e) };
     if d.len() - z < 2 || d[z + 1] != 0 { return Err(error); }
     Ok((z, z + 2, d.len() - z - 2))
 }
 
-fn sbit(d: &[u8], ct: u8, depth: u8, entries: usize) -> (r: Result<Value,Error>)
+fn sbit(d: &[u8], ct: u8, depth: u8, entries: usize, work: &mut crate::work::Work) -> (r: Result<Value,Error>)
     requires model::valid_depth(ct,depth), entries <= 256,
-    ensures match r {
+    ensures crate::work::core_bound(*old(work),*final(work),(d.len() as nat+4) as nat),
+        match r {
         Err(e) => m::parse(crate::walk_model::Name::Sbit,d@,ct,depth,entries as nat) == m::Outcome::Error(e),
         Ok(v) => v.wf(d@.len()) && m::parse(crate::walk_model::Name::Sbit,d@,ct,depth,entries as nat) == m::Outcome::Value(v.view()),
     },
@@ -67,13 +69,16 @@ fn sbit(d: &[u8], ct: u8, depth: u8, entries: usize) -> (r: Result<Value,Error>)
     if n != want { return Err(Error::InvalidChunkLength); }
     let top = if ct == 3 {8u8} else {depth};
     let mut v = [0u8; 4];
+    work.core(4);
     let mut i = 0usize;
     while i < n
-        invariant i <= n <= 4, n == d.len(), n == m::sbit_length(ct),
+        invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+4+i,
+            i <= n <= 4, n == d.len(), n == m::sbit_length(ct),
             top == if ct == 3 {8u8} else {depth}, model::valid_depth(ct,depth), entries <= 256,
             forall|j: int| 0 <= j < i ==> v@[j] == d@[j] && 1 <= d@[j] <= top,
         decreases n - i,
     {
+        work.core(1);
         let x = d[i];
         if !(1 <= x && x <= top) { return Err(Error::InvalidSbit); }
         v[i] = x;
@@ -83,9 +88,10 @@ fn sbit(d: &[u8], ct: u8, depth: u8, entries: usize) -> (r: Result<Value,Error>)
     Ok(Value::Sbit(v,n as u8))
 }
 
-fn bkgd(d: &[u8], ct: u8, depth: u8, entries: usize) -> (r: Result<Value,Error>)
+fn bkgd(d: &[u8], ct: u8, depth: u8, entries: usize, work: &mut crate::work::Work) -> (r: Result<Value,Error>)
     requires model::valid_depth(ct,depth), entries <= 256,
-    ensures match r {
+    ensures crate::work::core_bound(*old(work),*final(work),(d.len() as nat+3) as nat),
+        match r {
         Err(e) => m::parse(crate::walk_model::Name::Bkgd,d@,ct,depth,entries as nat) == m::Outcome::Error(e),
         Ok(v) => v.wf(d@.len()) && m::parse(crate::walk_model::Name::Bkgd,d@,ct,depth,entries as nat) == m::Outcome::Value(v.view()),
     },
@@ -94,6 +100,7 @@ fn bkgd(d: &[u8], ct: u8, depth: u8, entries: usize) -> (r: Result<Value,Error>)
     let want = match ct { 0 | 4 => 2usize, 2 | 6 => 6, _ => 1 };
     if n != want { return Err(Error::InvalidChunkLength); }
     let mut v = [0u16; 3];
+    work.core(3);
     if ct == 3 {
         if d[0] as usize >= entries { return Err(Error::InvalidBackground); }
         v[0] = d[0] as u16;
@@ -102,13 +109,15 @@ fn bkgd(d: &[u8], ct: u8, depth: u8, entries: usize) -> (r: Result<Value,Error>)
     } else {
         let mut i = 0usize;
         while i < n
-            invariant i <= n, n == d.len(), n == m::bkgd_length(ct),
+            invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+3+i/2,
+                i <= n, n == d.len(), n == m::bkgd_length(ct),
                 i % 2 == 0, n == 2 || n == 6, depth <= 16,
                 model::valid_depth(ct,depth), ct != 3, entries <= 256,
                 forall|j: int| 0 <= j < i / 2 ==> v@[j] == model::be16(d@,2*j)
                     && (v@[j] as nat) < (1u32 << depth) as nat,
             decreases n - i,
         {
+            work.core(1);
             let x = be16(d,i);
             proof {
                 assert(((x as u32) >> depth == 0) == ((x as u32) < (1u32 << depth))) by (bit_vector)
@@ -136,6 +145,18 @@ pub(crate) fn parse(kind: Kind, d: &[u8], ct: u8, depth: u8, entries: usize) -> 
         Ok(v) => v.wf(d@.len()) && m::parse(kind.view(),d@,ct,depth,entries as nat) == m::Outcome::Value(v.view()),
     },
 {
+    let mut work=crate::work::Work::new();
+    parse_work(kind,d,ct,depth,entries,&mut work)
+}
+
+pub(crate) fn parse_work(kind: Kind, d: &[u8], ct: u8, depth: u8, entries: usize, work: &mut crate::work::Work) -> (r: Result<Value, Error>)
+    requires model::valid_depth(ct,depth), entries <= 256,
+    ensures crate::work::core_bound(*old(work),*final(work),(4*d.len()+64) as nat),
+        match r {
+        Err(e) => m::parse(kind.view(),d@,ct,depth,entries as nat) == m::Outcome::Error(e),
+        Ok(v) => v.wf(d@.len()) && m::parse(kind.view(),d@,ct,depth,entries as nat) == m::Outcome::Value(v.view()),
+    },
+{
     let n = d.len();
     if let Some(want) = kind.fixed_len() {
         if n != want { return Err(Error::InvalidChunkLength); }
@@ -148,12 +169,15 @@ pub(crate) fn parse(kind: Kind, d: &[u8], ct: u8, depth: u8, entries: usize) -> 
         },
         Kind::Chrm => {
             let mut v = [0u32; 8];
+            work.core(8);
             let mut i = 0usize;
             while i < 8
-                invariant i <= 8, d.len() == 32,
+                invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+8+i,
+                    i <= 8, d.len() == 32,
                     forall|j: int| 0 <= j < i ==> v@[j] == model::be32(d@,4*j),
                 decreases 8 - i,
             {
+                work.core(1);
                 v[i] = be32(d,4*i);
                 i += 1;
             }
@@ -165,12 +189,12 @@ pub(crate) fn parse(kind: Kind, d: &[u8], ct: u8, depth: u8, entries: usize) -> 
             Ok(Value::Srgb(d[0]))
         },
         Kind::Iccp => {
-            let (name_len,profile_start,profile_len) = match keyword_method(d,Error::InvalidIccp) {
+            let (name_len,profile_start,profile_len) = match keyword_method(d,Error::InvalidIccp, work) {
                 Ok(v) => v, Err(e) => return Err(e),
             };
             Ok(Value::Iccp {name_len,profile_start,profile_len})
         },
-        Kind::Sbit => sbit(d,ct,depth,entries),
+        Kind::Sbit => sbit(d,ct,depth,entries, work),
         Kind::Cicp => {
             if d[2] != 0 || d[3] > 1 { return Err(Error::InvalidCicp); }
             let v = [d[0],d[1],d[2],d[3]];
@@ -179,17 +203,20 @@ pub(crate) fn parse(kind: Kind, d: &[u8], ct: u8, depth: u8, entries: usize) -> 
         },
         Kind::Mdcv => {
             let mut v = [0u8; 24];
+            work.core(24);
             let mut i = 0usize;
             while i < 24
-                invariant i <= 24, d.len() == 24,
+                invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+24+i,
+                    i <= 24, d.len() == 24,
                     forall|j: int| 0 <= j < i ==> v@[j] == d@[j],
                 decreases 24 - i,
-            { v[i] = d[i]; i += 1; }
+            {
+                work.core(1); v[i] = d[i]; i += 1; }
             proof { assert(v@ =~= d@); }
             Ok(Value::Mdcv(v))
         },
         Kind::Clli => Ok(Value::Clli(be32(d,0),be32(d,4))),
-        Kind::Bkgd => bkgd(d,ct,depth,entries),
+        Kind::Bkgd => bkgd(d,ct,depth,entries, work),
         Kind::Hist => {
             if n != 2 * entries { return Err(Error::InvalidHistogram); }
             Ok(Value::Ignored)
@@ -199,7 +226,7 @@ pub(crate) fn parse(kind: Kind, d: &[u8], ct: u8, depth: u8, entries: usize) -> 
             Ok(Value::Phys(be32(d,0),be32(d,4),d[8]))
         },
         Kind::Splt => {
-            let z = match split_keyword(d,Error::InvalidSplt) { Ok(z) => z, Err(e) => return Err(e) };
+            let z = match crate::keywords::split_keyword_work(d,Error::InvalidSplt, work) { Ok(z) => z, Err(e) => return Err(e) };
             if n - z < 2 || !(d[z + 1] == 8 || d[z + 1] == 16) { return Err(Error::InvalidSplt); }
             let entry = if d[z + 1] == 8 {6usize} else {10usize};
             if (n - z - 2) % entry != 0 { return Err(Error::InvalidSplt); }
@@ -218,16 +245,16 @@ pub(crate) fn parse(kind: Kind, d: &[u8], ct: u8, depth: u8, entries: usize) -> 
             Ok(Value::Time(y,mo,day,h,mi,s))
         },
         Kind::Text => {
-            match split_keyword(d,Error::InvalidText) { Ok(_) => Ok(Value::Ignored), Err(e) => Err(e) }
+            match crate::keywords::split_keyword_work(d,Error::InvalidText, work) { Ok(_) => Ok(Value::Ignored), Err(e) => Err(e) }
         },
         Kind::Ztxt => {
-            match keyword_method(d,Error::InvalidText) { Ok(_) => Ok(Value::Ignored), Err(e) => Err(e) }
+            match keyword_method(d,Error::InvalidText, work) { Ok(_) => Ok(Value::Ignored), Err(e) => Err(e) }
         },
         Kind::Itxt => {
-            let z = match split_keyword(d,Error::InvalidText) { Ok(z) => z, Err(e) => return Err(e) };
+            let z = match crate::keywords::split_keyword_work(d,Error::InvalidText, work) { Ok(z) => z, Err(e) => return Err(e) };
             if n - z < 3 || d[z + 1] > 1 || (d[z + 1] == 1 && d[z + 2] != 0) { return Err(Error::InvalidText); }
-            match find_nul(d,z + 3) {
-                Some(language_end) => if find_nul(d,language_end + 1).is_none() { return Err(Error::InvalidText); },
+            match crate::keywords::find_nul_work(d,z + 3, work) {
+                Some(language_end) => if crate::keywords::find_nul_work(d,language_end + 1, work).is_none() { return Err(Error::InvalidText); },
                 None => return Err(Error::InvalidText),
             }
             Ok(Value::Ignored)

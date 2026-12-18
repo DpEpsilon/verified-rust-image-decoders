@@ -76,7 +76,17 @@ pub(crate) fn crc_matches(b: &[u8], c: &Chunk) -> (r: bool)
     ensures r == (model::crc(b@.subrange(c.data as int - 4, c.data as int + c.len as int))
         == model::be32(b@, c.data as int + c.len as int)),
 {
-    crc32(&b[c.data - 4..c.data + c.len]) == be32(b, c.data + c.len)
+    let mut work=crate::work::Work::new();
+    crc_matches_work(b,c,&mut work)
+}
+
+pub(crate) fn crc_matches_work(b: &[u8], c: &Chunk, work: &mut crate::work::Work) -> (r: bool)
+    requires c.wf(b@),
+    ensures crate::work::core_bound(*old(work),*final(work),(c.len as nat+4) as nat),
+        r == (model::crc(b@.subrange(c.data as int - 4, c.data as int + c.len as int))
+        == model::be32(b@, c.data as int + c.len as int)),
+{
+    crate::crc::crc32_work(&b[c.data - 4..c.data + c.len], work) == be32(b, c.data + c.len)
 }
 
 /// The caller chooses whether a CRC mismatch is fatal under its policy.
@@ -92,8 +102,25 @@ pub(crate) fn chunk_at(b: &[u8], p: usize) -> (r: Result<Chunk, Error>)
             },
     },
 {
+    let mut work=crate::work::Work::new();
+    chunk_at_work(b,p,&mut work)
+}
+
+pub(crate) fn chunk_at_work(b: &[u8], p: usize, work: &mut crate::work::Work) -> (r: Result<Chunk, Error>)
+    ensures crate::work::core_bound(*old(work),*final(work),(match r {Ok(c)=>c.len as nat+4,Err(_)=>0nat}) as nat),
+        match r {
+        Err(e) => model::frame(b@, p as nat) == Err(e),
+        Ok(c) => c.wf(b@) && p + 12 <= c.next
+            && match model::frame(b@, p as nat) {
+                Ok(m) => c.ty@ == m.ty && c.data == m.data && c.len == m.len && c.next == m.next
+                    && c.crc_ok == (model::crc(b@.subrange(m.data as int - 4, (m.data + m.len) as int))
+                        == model::be32(b@, (m.data + m.len) as int)),
+                Err(_) => false,
+            },
+    },
+{
     let mut c = match frame_at(b, p) { Ok(c) => c, Err(e) => return Err(e) };
-    c.crc_ok = crc_matches(b, &c);
+    c.crc_ok = crc_matches_work(b, &c, work);
     Ok(c)
 }
 

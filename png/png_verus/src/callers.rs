@@ -24,9 +24,23 @@ pub(crate) fn still(b: &[u8], pol: &Policy, ev: &mut Events) -> (r: Result<Doc,T
             && b.len()<=crate::limits::MAX_INPUT && model::mh(b@).is_ok()
             && doc.info.frame_count==doc.frame_ranges@.len(),Err(_)=>true},
 {
+    let mut work=crate::work::Work::new();
+    still_work(b,pol,ev,&mut work)
+}
+
+pub(crate) fn still_work(b: &[u8], pol: &Policy, ev: &mut Events, work: &mut crate::work::Work) -> (r: Result<Doc,TryError>)
+    ensures crate::work::core_bound(*old(work),*final(work),(16*b.len()+256) as nat),
+        *pol==crate::policy::STRICT ==> final(ev).view()==crate::document_model::no_events(),
+        outcome(r,*final(ev))==model::MW_p(b@,pol.walk_view()),
+        !matches!(r,Err(TryError::OutOfMemory(_))),
+        match r {Ok(doc)=>doc.wf(b@) && doc.ihdr.wf() && doc.source_partition()
+            && crate::transport_model::idat_result(b@,doc.view())
+            && b.len()<=crate::limits::MAX_INPUT && model::mh(b@).is_ok()
+            && doc.info.frame_count==doc.frame_ranges@.len(),Err(_)=>true},
+{
     proof {crate::walk_policy::profiles_project_exactly();}
     *ev=Events {r1:false,r3:false,r4:false};
-    match crate::walk::still(b,pol,ev) {
+    match crate::walk::still_work(b,pol,ev, work) {
         Err(e)=>Err(TryError::Format(e)),
         Ok(doc)=>{assert(model::mh(b@).is_ok());Ok(doc)},
     }

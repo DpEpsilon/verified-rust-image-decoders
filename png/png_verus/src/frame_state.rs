@@ -66,6 +66,13 @@ pub(crate) proof fn source_frame_count(b: Seq<u8>,doc: Doc)
     ensures doc.info.frame_count==doc.frame_ranges@.len(),
 {hide(Doc::wf);hide(transport::result);reveal(source_document);}
 
+/// Expose the frame-transport result of an animated source without leaving the
+/// heavy source_document definition revealed in the caller's proof scope.
+pub(crate) proof fn source_result(b: Seq<u8>,doc: Doc)
+    requires source_document(b,doc),doc.actl.is_some(),
+    ensures transport::result(b,doc.view(),transport::header_end(b)),
+{hide(Doc::wf);reveal(source_document);}
+
 /// Carry a concrete num_plays-only update through the source predicates.
 pub(crate) proof fn plays_preserve_source(b: Seq<u8>, before: Doc, after: Doc, plays: Option<u32>)
     requires source_document(b,before),after==(Doc {info:before.info.with_plays(plays),..before}),
@@ -105,7 +112,10 @@ impl FrameState {
             Kind::Anim {index,cursor,previous}=>doc.actl.is_some() && index<=doc.info.frame_count
                 && previous_fits(previous,doc.ihdr.view())
                 && previous==crate::iterator_canvas_model::previous(doc.view(),index as nat)
-                && cursor==transport::cursor_for(b,doc.frame_ranges@,transport::header_end(b),index as nat),
+                && if (index as nat)<doc.frame_ranges@.len() {
+                    transport::next_frame(b,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset)
+                    && cursor as nat<=doc.frame_ranges@[index as int].control_offset
+                } else {transport::next_frame(b,cursor as nat).is_none()},
         }
     }
     pub(crate) fn new(b: &[u8], doc: &Doc) -> (r: Self)
@@ -117,6 +127,16 @@ impl FrameState {
         proof {reveal(source_document);}
         if doc.actl.is_none() {Self {kind:Kind::Single}} else {
             let c=match frame_at(b,8) {Ok(c)=>c,Err(_)=>{assert(false);return Self {kind:Kind::Done};}};
+            proof {
+                source_frame_count(b@,*doc);
+                if doc.frame_ranges@.len()>0 {
+                    transport::select_frame(b@,doc.view(),transport::header_end(b@),0);
+                    transport::cursor_monotone(b@,doc.view(),transport::header_end(b@),0);
+                } else {
+                    reveal(transport::result);
+                    assert(transport::next_frame(b@,b@.len()).is_none());
+                }
+            }
             Self {kind:Kind::Anim {index:0,cursor:c.next,previous:None}}
         }
     }
@@ -168,6 +188,7 @@ impl FrameState {
             Kind::Single=>Step::Single,
             Kind::Anim {index,cursor,previous}=> {
                 if index>=doc.info.frame_count {return Step::Done;}
+                proof {source_frame_count(b@,*doc);}
                 proof {activity.record(crate::frame_activity::Site::Select);}
                 Step::Frame(FrameJob::select(b,doc,index,cursor,previous))
             },
@@ -181,7 +202,8 @@ impl<'a> FrameJob<'a> {
         requires source_document(b@,*doc),doc.actl.is_some(),index<doc.info.frame_count,
             previous_fits(previous,doc.ihdr.view()),
             previous==crate::iterator_canvas_model::previous(doc.view(),index as nat),
-            cursor==transport::cursor_for(b@,doc.frame_ranges@,transport::header_end(b@),index as nat),
+            transport::next_frame(b@,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset),
+            cursor<=doc.frame_ranges@[index as int].control_offset,
         ensures r.wf(b@,*doc),r.index==index,r.previous==previous,
     {
         hide(m::frame_stream);hide(transport::control_record);hide(transport::frame_start);hide(model::mh);
@@ -256,11 +278,14 @@ impl<'a> FrameJob<'a> {
             self.effective_dispose<=2,
             self.effective_dispose==(if self.index==0 && self.control.dispose==2 {1}else{self.control.dispose}),
             doc.frame_ranges@[self.index as int].dispose==self.control.dispose,
+            source_document(b,doc),doc.actl.is_some(),self.index<doc.info.frame_count,
+            transport::control_record(doc.frame_ranges@[self.index as int],self.control.view()),
             self.reader.is_none() ==> doc.info.default_is_frame && self.index==0 && self.control.x==0 && self.control.y==0
                 && self.control.w==doc.ihdr.w && self.control.h==doc.ihdr.h,
     {
         reveal(FrameJob::wf);
         transport::control_dispose(doc.frame_ranges@[self.index as int],self.control.view());
+        source_frame_count(b,doc);
     }
 
     /// Retain raw controls; the canvas proof separately uses effective disposal.
@@ -311,6 +336,8 @@ impl<'a> FrameJob<'a> {
                 && self.control.x==0 && self.control.y==0 && self.control.w==doc.ihdr.w && self.control.h==doc.ihdr.h,
             Some(reader)=>!(self.index==0 && doc.info.default_is_frame)
                 && reader.wf() && reader.pos()==0 && reader.seg_steps()==0 && reader.core_steps()==0
+                && reader.start_pos()==transport::frame_start(b,doc.frame_ranges@[self.index as int])
+                && reader.bytes()==b
                 && m::frame_stream(b,doc.view(),self.index as nat)==Some(reader.concat()),
         }
     }
@@ -320,7 +347,8 @@ impl<'a> FrameJob<'a> {
 #[verifier::spinoff_prover]
 fn select_control(b: &[u8], doc: &Doc, index: u32, cursor: usize) -> (r: (Fctl,usize))
     requires source_document(b@,*doc),doc.actl.is_some(),index<doc.info.frame_count,
-        cursor==transport::cursor_for(b@,doc.frame_ranges@,transport::header_end(b@),index as nat),
+        transport::next_frame(b@,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset),
+        cursor<=doc.frame_ranges@[index as int].control_offset,
     ensures transport::control_record(doc.frame_ranges@[index as int],r.0.view()),
         r.1==transport::frame_start(b@,doc.frame_ranges@[index as int]),
 {
@@ -343,9 +371,13 @@ fn read_control(b: &[u8], offset: usize) -> (r: (Fctl,usize))
     (control,c.next)
 }
 
-fn resume_state(b: &[u8], doc: &Doc, index: u32, start: usize, control: Fctl, dispose: u8) -> (r: FrameState)
+/// Seed the next frame's state at the carried data-reader boundary. The
+/// boundary need not equal this frame's data start; it only has to select the
+/// same next fcTL (next_frame-invariant), which the forward cursor guarantees.
+pub(crate) fn resume_state(b: &[u8], doc: &Doc, index: u32, boundary: usize, control: Fctl, dispose: u8) -> (r: FrameState)
     requires source_document(b@,*doc),doc.actl.is_some(),index<doc.info.frame_count,
-        start==transport::frame_start(b@,doc.frame_ranges@[index as int]),
+        transport::next_frame(b@,boundary as nat)
+            ==transport::next_frame(b@,transport::frame_start(b@,doc.frame_ranges@[index as int])),
         1<=control.w,1<=control.h,control.x as int+control.w as int<=doc.ihdr.w,
         control.y as int+control.h as int<=doc.ihdr.h,dispose<=2,
         transport::control_record(doc.frame_ranges@[index as int],control.view()),
@@ -355,11 +387,13 @@ fn resume_state(b: &[u8], doc: &Doc, index: u32, start: usize, control: Fctl, di
 {
     proof {
         source_frame_count(b@,*doc);
+        source_result(b@,*doc);
         transport::control_fields(doc.frame_ranges@[index as int],control.view());
         assert((index as nat)<doc.frame_ranges@.len());
         assert(crate::iterator_canvas_model::previous(doc.view(),index as nat+1)==Some(((control.x,control.y,control.w,control.h),dispose)));
+        transport::resume_cursor_wf(b@,doc.view(),transport::header_end(b@),index as nat,boundary as nat);
     }
-    FrameState {kind:Kind::Anim {index:index+1,cursor:start,
+    FrameState {kind:Kind::Anim {index:index+1,cursor:boundary,
         previous:Some(((control.x,control.y,control.w,control.h),dispose))}}
 }
 

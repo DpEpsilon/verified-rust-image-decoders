@@ -135,6 +135,29 @@ pub proof fn next_frame_bounds(b: Seq<u8>, pos: nat)
     }
 }
 
+/// Out of bounds has no frame: a cursor past the buffer selects no fcTL.
+pub proof fn next_frame_oob(b: Seq<u8>, pos: nat)
+    requires pos>b.len(),
+    ensures next_frame(b,pos).is_none(),
+{}
+
+/// One reader step preserves the frame walk. A chunk the data reader traverses
+/// is never an fcTL or IEND (reader_chunk only yields IDAT or in-frame chunks),
+/// so stepping the reader's cursor by one chunk leaves next_frame unchanged.
+pub proof fn reader_chunk_next_frame(b: Seq<u8>, pos: nat, fdat: bool)
+    requires model::reader_chunk(b,pos,fdat).is_some(),
+    ensures match model::reader_chunk(b,pos,fdat) {
+        None=>true,Some(c)=>next_frame(b,pos)==next_frame(b,c.next),
+    },
+{
+    match model::frame(b,pos) {
+        Err(_)=>{},Ok(wc)=> {
+            // reader_chunk is Some, so this chunk is neither IEND nor fcTL.
+            assert(wc.ty!=seq![b'I',b'E',b'N',b'D'] && wc.ty!=seq![b'f',b'c',b'T',b'L']);
+        },
+    }
+}
+
 pub open spec fn frames_effect(b: Seq<u8>, state: m::State, next: m::State, name: Name, data: nat, length: nat) -> bool {
     if name==Name::Fctl {
         length==26 && next.doc.frames.len()==state.doc.frames.len()+1
@@ -442,6 +465,72 @@ pub proof fn select_frame(b: Seq<u8>, doc: m::Doc, root: nat, index: nat)
     ensures next_frame(b,cursor_for(b,doc.frames,root,index))==Some(doc.frames[index as int].control_offset),
         valid_site(b,doc.frames[index as int]),closed_frame(b,doc.frames[index as int]),
 {}
+
+/// A validated fcTL site occupies exactly 38 bytes (12 framing + 26 data), so
+/// a frame's data starts 38 bytes past its control offset.
+pub proof fn frame_start_offset(b: Seq<u8>, frame: Frame)
+    requires valid_site(b,frame),
+    ensures frame_start(b,frame)==frame.control_offset+38,
+{}
+
+/// The carried re-walk cursor never passes its own frame's fcTL, and strictly
+/// advances across calls: cursor_for(index) <= frames[index].control_offset and
+/// cursor_for(index) < cursor_for(index+1). This is the monotone-cursor fact the
+/// amortized selector bound rests on.
+pub proof fn cursor_monotone(b: Seq<u8>, doc: m::Doc, root: nat, index: nat)
+    requires result(b,doc,root),index<doc.frames.len(),
+    ensures cursor_for(b,doc.frames,root,index)<=doc.frames[index as int].control_offset,
+        (index+1<doc.frames.len()) ==>
+            cursor_for(b,doc.frames,root,index)<cursor_for(b,doc.frames,root,index+1),
+{
+    let frames=doc.frames;
+    assert(linked(b,frames,root,b.len()));
+    if index==0 {
+        assert(next_frame(b,root)==Some(frames[0].control_offset));
+        next_frame_bounds(b,root);
+    } else {
+        assert(next_frame(b,frame_start(b,frames[index as int-1]))==Some(frames[index as int].control_offset));
+        next_frame_bounds(b,frame_start(b,frames[index as int-1]));
+    }
+    if index+1<frames.len() {
+        frame_start_offset(b,frames[index as int]);
+    }
+}
+
+/// Adjacent selector intervals do not overlap: call index's interval ends at
+/// frames[index].control_offset and call index+1's interval starts at
+/// cursor_for(index+1) = that offset + 38. Pairwise disjointness of the whole
+/// call sequence follows from this with cursor_monotone.
+pub proof fn selector_disjoint(b: Seq<u8>, doc: m::Doc, root: nat, index: nat)
+    requires result(b,doc,root),index+1<doc.frames.len(),
+    ensures cursor_for(b,doc.frames,root,index)<=doc.frames[index as int].control_offset,
+        doc.frames[index as int].control_offset<=cursor_for(b,doc.frames,root,index+1),
+{
+    cursor_monotone(b,doc,root,index);
+    frame_start_offset(b,doc.frames[index as int]);
+}
+
+/// A carried forward cursor that selects the same next fcTL as frame index's
+/// data start satisfies the resume-state invariant: it lands on frame index+1's
+/// control offset (or on no fcTL when index is the last frame). Proven where
+/// result/linked/next_frame are all transparent, so the caller pays no fuel.
+pub proof fn resume_cursor_wf(b: Seq<u8>, doc: m::Doc, root: nat, index: nat, boundary: nat)
+    requires result(b,doc,root),index<doc.frames.len(),
+        next_frame(b,boundary)==next_frame(b,frame_start(b,doc.frames[index as int])),
+    ensures
+        (index+1<doc.frames.len()) ==> (next_frame(b,boundary)==Some(doc.frames[(index+1) as int].control_offset)
+            && boundary<=doc.frames[(index+1) as int].control_offset),
+        (index+1==doc.frames.len()) ==> next_frame(b,boundary).is_none(),
+{
+    assert(linked(b,doc.frames,root,b.len()));
+    if index+1<doc.frames.len() {
+        assert(next_frame(b,frame_start(b,doc.frames[index as int]))==Some(doc.frames[(index+1) as int].control_offset));
+        next_frame_bounds(b,boundary);
+    } else {
+        assert(doc.frames.last()==doc.frames[index as int]);
+        assert(next_frame(b,frame_start(b,doc.frames.last()))==next_frame(b,b.len()));
+    }
+}
 
 /// Frame transport depends on the frame trace, not the public Info projection.
 pub proof fn result_same_frames(b: Seq<u8>, before: m::Doc, after: m::Doc, root: nat)

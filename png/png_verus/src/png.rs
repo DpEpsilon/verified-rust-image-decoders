@@ -452,15 +452,34 @@ fn reserve_image(doc: &Doc, out_bytes: usize, trace: &mut Trace) -> (r: Result<(
             Err(TryError::Format(_))=>false,
             Err(TryError::OutOfMemory(_))=>final(trace).log_view().len()==1 || final(trace).log_view().len()==2},
 {
-    let bytes=raw_size(&doc.ihdr,doc.ihdr.w,doc.ihdr.h);
+    let mut work=crate::work::Work::new();
+    reserve_image_work(doc,out_bytes,trace,&mut work)
+}
+
+fn reserve_image_work(doc: &Doc, out_bytes: usize, trace: &mut Trace, work: &mut crate::work::Work) -> (r: Result<(Vec<u8>,Vec<u8>),TryError>)
+    requires doc.ihdr.wf(),1<=out_bytes<=crate::alloc_guard::MAX_BYTES,
+        old(trace).wf(),old(trace).n==0,
+    ensures crate::work::core_bound(*old(work),*final(work),(7+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)+out_bytes) as nat),
+        final(trace).wf(),crate::alloc_guard::sites::log_tied(r,final(trace).log_view()),
+        crate::alloc_guard::req_of_log(final(trace).log_view()).is_prefix_of(seq![
+            (AllocSite::Raw,crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)),
+            (AllocSite::Output,out_bytes as nat)]),
+        match r {Ok((raw,out))=>
+            raw@==Seq::new(crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat),|_i: int|0u8)
+            && out@==Seq::new(out_bytes as nat,|_i: int|0u8)
+            && final(trace).log_view()==seq![(AllocSite::Raw,raw@.len(),true),(AllocSite::Output,out_bytes as nat,true)],
+            Err(TryError::Format(_))=>false,
+            Err(TryError::OutOfMemory(_))=>final(trace).log_view().len()==1 || final(trace).log_view().len()==2},
+{
+    let bytes=crate::image::raw_size_work(&doc.ihdr,doc.ihdr.w,doc.ihdr.h, work);
     proof {crate::limits::caps_ok();}
     let n=bytes as usize;
     let result=try_zeroed(AllocSite::Raw,n,Tracked(trace.log.borrow_mut()));
     trace.record(AllocSite::Raw,n);
-    let raw=match result {Ok(v)=>v,Err(o)=>return Err(oom(o))};
+    let raw=match result {Ok(v)=>{work.core(n);v},Err(o)=>return Err(oom(o))};
     let result=try_zeroed(AllocSite::Output,out_bytes,Tracked(trace.log.borrow_mut()));
     trace.record(AllocSite::Output,out_bytes);
-    match result {Ok(out)=>Ok((raw,out)),Err(o)=>Err(oom(o))}
+    match result {Ok(out)=>{work.core(out_bytes);Ok((raw,out))},Err(o)=>Err(oom(o))}
 }
 
 fn reserve_saved(n: usize,Tracked(log): Tracked<&mut AllocLog>) -> (r: Result<Vec<u8>,TryError>)
@@ -519,9 +538,32 @@ fn prepare_image(b: &[u8], pol: &Policy, frames: bool, wide: bool,
             && raw@==Seq::new(raw@.len(),|_i: int|0u8) && out@==Seq::new(out@.len(),|_i: int|0u8)
             && (frames ==> crate::frame_state::source_document(b@,doc)),Err(_)=>true},
 {
+    let mut work=crate::work::Work::new();
+    prepare_image_work(b,pol,frames,wide,ev,trace,&mut work)
+}
+
+fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
+    ev: &mut Events, trace: &mut Trace, work: &mut crate::work::Work) -> (r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>)
+    requires old(trace).wf(),old(trace).n==0,
+    ensures !frames && *pol==STRICT ==> crate::work::core_bound(*old(work),*final(work),(16*b.len()+263+crate::work::still_shape(b@).0+8*crate::work::still_shape(b@).1) as nat),
+        !frames && *pol==STRICT ==> match r {Ok((doc,raw,_))=>
+            crate::work::still_shape(b@).0==raw.len()
+            && crate::work::still_shape(b@).1==(doc.ihdr.w as nat)*(doc.ihdr.h as nat),_=>true},
+        *pol==STRICT ==> final(ev).view()==crate::document_model::no_events(),
+        frames && *pol==STRICT ==> crate::frame_equivalence::request_bounds(b@),
+        !frames ==> crate::policy_still_equivalence::header_facts(b@,*pol,wide),
+        !frames && *pol==STRICT ==> crate::still_equivalence::header_facts(b@,wide),
+        final(trace).wf(),crate::alloc_guard::sites::log_tied(r,final(trace).log_view()),
+        crate::allocation_model::image_prepared(b@,pol.walk_view(),frames,wide,prepared_image_view(r),final(ev).view(),final(trace).log_view()),
+        match r {Ok((doc,raw,out))=>doc.wf(b@) && (doc.ihdr.ct==3 ==> doc.plte.is_some()) && doc.ihdr.wf() && b.len()<=crate::limits::MAX_INPUT && crate::transport_model::idat_result(b@,doc.view())
+            && crate::layout_model::image_buffers(doc.ihdr.view(),wide,raw@,out@)
+            && out.len()<=crate::alloc_guard::MAX_BYTES
+            && raw@==Seq::new(raw@.len(),|_i: int|0u8) && out@==Seq::new(out@.len(),|_i: int|0u8)
+            && (frames ==> crate::frame_state::source_document(b@,doc)),Err(_)=>true},
+{
     hide(Doc::wf);hide(crate::transport_model::idat_result);hide(crate::layout_model::raw);
     hide(crate::document_model::MWF_p);hide(crate::document_model::MW_p);
-    let result=if frames {crate::callers::frames(b,pol,ev)}else{crate::callers::still(b,pol,ev)};
+    let result=if frames {crate::callers::frames(b,pol,ev)}else{crate::callers::still_work(b,pol,ev, work)};
     proof {
         if !frames && *pol==STRICT {
             crate::walk_policy::profiles_project_exactly();
@@ -555,8 +597,18 @@ fn prepare_image(b: &[u8], pol: &Policy, frames: bool, wide: bool,
     }
     let doc=match result {Err(e)=>return Err(e),Ok(doc)=>doc};
     proof {if frames {crate::frame_state::source_palette(b@,doc);}}
+    proof {
+        if !frames && *pol==STRICT {
+            assert(crate::work::still_shape(b@).0==crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat));
+            assert(crate::work::still_shape(b@).1==(doc.ihdr.w as nat)*(doc.ihdr.h as nat));
+        }
+    }
     let out_bytes=crate::image::output_size(&doc.ihdr,wide);
-    match reserve_image(&doc,out_bytes,trace) {
+    proof {
+        assert(out_bytes<=8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) by (nonlinear_arith)
+            requires out_bytes==(if wide {8int}else{4int})*(doc.ihdr.w as int)*(doc.ihdr.h as int);
+    }
+    match reserve_image_work(&doc,out_bytes,trace, work) {
         Err(e)=>Err(e),Ok((raw,out))=>Ok((doc,raw,out)),
     }
 }
@@ -627,8 +679,27 @@ fn still_impl(b: &[u8],pol: &Policy,wide: bool,ev: &mut Events,trace: &mut Trace
         raster::fmt_eq(b@,*pol,wide,r),
         match r {Ok((doc,out))=>raster::shape_matches(b@,*pol,wide,doc.ihdr.w,doc.ihdr.h,out.len() as nat),_=>true},
 {
+    let mut work=crate::work::Work::new();
+    still_impl_work(b,pol,wide,ev,trace,&mut work)
+}
+
+fn still_impl_work(b: &[u8],pol: &Policy,wide: bool,ev: &mut Events,trace: &mut Trace, work: &mut crate::work::Work) -> (r: Result<(Doc,Vec<u8>),TryError>)
+    requires old(trace).wf(),old(trace).n==0,
+    ensures *pol==STRICT ==> crate::work::still_inner_bound(b@,*old(work),*final(work)),
+        crate::policy_still_equivalence::header_facts(b@,*pol,wide),
+        match r {Ok(_)=>crate::policy_still_model::events_match(b@,*pol,final(ev).view()),_=>true},
+        *pol==STRICT ==> crate::still_equivalence::header_facts(b@,wide),
+        *pol==STRICT ==> match r {Ok(_)=>crate::still_model::walk_context(b@),_=>true},
+        match r {Ok((_,out))=>paint::still_pixels(b@,*pol,wide,out@),_=>true},
+        final(trace).wf(),crate::allocation_model::image_call(b@,pol.walk_view(),false,wide,r,final(trace).log_view()),
+        match r {Ok((doc,out))=>doc.wf(b@) && crate::allocation_model::returned_info(b@,pol.walk_view(),false,doc.info.view())
+            && out.len()==crate::layout_model::output_count(doc.ihdr.view(),wide),_=>true},
+        crate::allocation_model::propagated_inflate_error(b@,*pol,false,r),
+        raster::fmt_eq(b@,*pol,wide,r),
+        match r {Ok((doc,out))=>raster::shape_matches(b@,*pol,wide,doc.ihdr.w,doc.ihdr.h,out.len() as nat),_=>true},
+{
     hide(Doc::wf);hide(crate::document_model::MW_p);hide(inflate_verus::model::Inflate);
-    let prepared=prepare_image(b,pol,false,wide,ev,trace);
+    let prepared=prepare_image_work(b,pol,false,wide,ev,trace, work);
     proof {crate::allocation_model::prepared_exit::<(Doc,Vec<u8>)>(b@,pol.walk_view(),false,wide,prepared_image_view(prepared),ev.view(),trace.log_view());}
     proof {crate::allocation_model::prepared_inflate_error::<(Doc,Vec<u8>)>(b@,*pol,false,wide,prepared_image_view(prepared),ev.view(),trace.log_view());}
     proof {raster::prepared_result::<(Doc,Vec<u8>)>(b@,*pol,wide,prepared_image_view(prepared),ev.view(),trace.log_view());}
@@ -643,10 +714,18 @@ fn still_impl(b: &[u8],pol: &Policy,wide: bool,ev: &mut Events,trace: &mut Trace
     let ghost default_z=crate::document_model::default_stream(b@,doc.view()).unwrap();
     {
         let mut src=IdatReader::for_doc(b,&doc);
+        proof {
+            assert(src.concat().len()<=b.len());
+            assert(12*src.seg_count()<=b.len());
+            if *pol==STRICT {
+                assert(crate::work::still_shape(b@).0==raw.len());
+                assert(crate::work::still_shape(b@).1==(doc.ihdr.w as nat)*(doc.ihdr.h as nat));
+            }
+        }
         let mut sink=Sink::image(&mut out,doc.ihdr.w,doc.ihdr.h,wide);
         let ghost before_pixels=sink.pixels();
         let ghost after_pixels;
-        let decoded=decode_image(&doc,b,&mut src,&mut raw,doc.ihdr.w,doc.ihdr.h,pol,ev,&mut sink);
+        let decoded=crate::image::decode_image_work(&doc,b,&mut src,&mut raw,doc.ihdr.w,doc.ihdr.h,pol,ev,&mut sink, work);
         assert(raster::document_data(b@,doc.view(),*pol)==Some(decoded));
         proof {
             if decoded.is_ok() {
@@ -689,7 +768,25 @@ fn still8(b: &[u8],pol: &Policy,ev: &mut Events,trace: &mut Trace) -> (r: Result
         raster::fmt_eq(b@,*pol,false,r),
         match r {Ok(s)=>raster::shape_matches(b@,*pol,false,s.width,s.height,s.rgba.len() as nat),_=>true},
 {
-    let (doc,rgba)=match still_impl(b,pol,false,ev,trace) {Ok(v)=>v,Err(e)=>return Err(e)};
+    let mut work=crate::work::Work::new();
+    still8_work(b,pol,ev,trace,&mut work)
+}
+
+fn still8_work(b: &[u8],pol: &Policy,ev: &mut Events,trace: &mut Trace, work: &mut crate::work::Work) -> (r: Result<Still,TryError>)
+    requires old(trace).wf(),old(trace).n==0,
+    ensures *pol==STRICT ==> crate::work::still_inner_bound(b@,*old(work),*final(work)),
+        crate::policy_still_equivalence::header_facts(b@,*pol,false),
+        match r {Ok(_)=>crate::policy_still_model::events_match(b@,*pol,final(ev).view()),_=>true},
+        *pol==STRICT ==> crate::still_equivalence::header_facts(b@,false),
+        *pol==STRICT ==> match r {Ok(_)=>crate::still_model::walk_context(b@),_=>true},
+        match r {Ok(s)=>paint::still_pixels(b@,*pol,false,s.rgba@),_=>true},
+        final(trace).wf(),crate::allocation_model::image_call(b@,pol.walk_view(),false,false,r,final(trace).log_view()),
+        match r {Ok(s)=>s.info.ranges_wf(b.len() as nat) && crate::allocation_model::returned_info(b@,pol.walk_view(),false,s.info.view()),_=>true},
+        crate::allocation_model::propagated_inflate_error(b@,*pol,false,r),
+        raster::fmt_eq(b@,*pol,false,r),
+        match r {Ok(s)=>raster::shape_matches(b@,*pol,false,s.width,s.height,s.rgba.len() as nat),_=>true},
+{
+    let (doc,rgba)=match still_impl_work(b,pol,false,ev,trace, work) {Ok(v)=>v,Err(e)=>return Err(e)};
     Ok(assemble_still(doc,rgba))
 }
 fn still16(b: &[u8],pol: &Policy,ev: &mut Events,trace: &mut Trace) -> (r: Result<Still16,TryError>)
@@ -704,7 +801,24 @@ fn still16(b: &[u8],pol: &Policy,ev: &mut Events,trace: &mut Trace) -> (r: Resul
         raster::fmt_eq(b@,*pol,true,r),
         match r {Ok(s)=>raster::shape_matches(b@,*pol,true,s.width,s.height,s.rgba16.len() as nat),_=>true},
 {
-    let (doc,rgba)=match still_impl(b,pol,true,ev,trace) {Ok(v)=>v,Err(e)=>return Err(e)};
+    let mut work=crate::work::Work::new();
+    still16_work(b,pol,ev,trace,&mut work)
+}
+
+fn still16_work(b: &[u8],pol: &Policy,ev: &mut Events,trace: &mut Trace, work: &mut crate::work::Work) -> (r: Result<Still16,TryError>)
+    requires old(trace).wf(),old(trace).n==0,
+    ensures *pol==STRICT ==> crate::work::still_inner_bound(b@,*old(work),*final(work)),
+        crate::policy_still_equivalence::header_facts(b@,*pol,true),
+        match r {Ok(_)=>crate::policy_still_model::events_match(b@,*pol,final(ev).view()),_=>true},
+        *pol==STRICT ==> crate::still_equivalence::header_facts(b@,true),
+        *pol==STRICT ==> match r {Ok(_)=>crate::still_model::walk_context(b@),_=>true},
+        match r {Ok(s)=>paint::still_pixels(b@,*pol,true,s.rgba16@),_=>true},
+        final(trace).wf(),crate::allocation_model::image_call(b@,pol.walk_view(),false,true,r,final(trace).log_view()),
+        match r {Ok(s)=>s.info.ranges_wf(b.len() as nat) && crate::allocation_model::returned_info(b@,pol.walk_view(),false,s.info.view()),_=>true},
+        raster::fmt_eq(b@,*pol,true,r),
+        match r {Ok(s)=>raster::shape_matches(b@,*pol,true,s.width,s.height,s.rgba16.len() as nat),_=>true},
+{
+    let (doc,rgba)=match still_impl_work(b,pol,true,ev,trace, work) {Ok(v)=>v,Err(e)=>return Err(e)};
     Ok(assemble_still16(doc,rgba))
 }
 
@@ -759,9 +873,29 @@ pub fn try_decode_still_logged(b: &[u8]) -> (r: (Result<Still,TryError>,Tracked<
         raster::fmt_eq(b@,STRICT,false,r.0),
         match r.0 {Ok(s)=>raster::shape_matches(b@,STRICT,false,s.width,s.height,s.rgba.len() as nat),_=>true},
 {
+    let mut work=crate::work::Work::new();
+    try_decode_still_logged_work(b,&mut work)
+}
+
+pub(crate) fn try_decode_still_logged_work(b: &[u8], work: &mut crate::work::Work) -> (r: (Result<Still,TryError>,Tracked<AllocLog>))
+    ensures crate::work::still_bound(b@,*old(work),*final(work)),
+        crate::still_equivalence::G(b@,false,crate::still_equivalence::native8(r.0),r.1@.view()),
+        crate::still_equivalence::Prog(b@,false,crate::still_equivalence::native8(r.0),r.1@.view()),
+        crate::still_equivalence::only_still_sites(r.1@.view()),
+        match crate::still_equivalence::native8(r.0) {Ok(value)=>crate::still_equivalence::success_package(b@,false,value),_=>true},
+        match r.0 {Ok(s)=>paint::still_pixels(b@,STRICT,false,s.rgba@),_=>true},
+        forall|e: Error,ev: crate::document_model::Events|
+        crate::document_model::MW_p(b@,crate::document_model::strict())==crate::document_model::Outcome::Error(e,ev)
+            ==> r.0==Err(TryError::Format(e)),
+        match r.0 {Ok(s)=>s.info.ranges_within(b.len() as nat) && crate::allocation_model::returned_info(b@,crate::document_model::strict(),false,s.info.model_value()),_=>true},
+        crate::allocation_model::propagated_inflate_error(b@,STRICT,false,r.0),
+        raster::fmt_eq(b@,STRICT,false,r.0),
+        match r.0 {Ok(s)=>raster::shape_matches(b@,STRICT,false,s.width,s.height,s.rgba.len() as nat),_=>true},
+{
     proof {crate::walk_policy::profiles_project_exactly();}
     let mut ev=Events {r1:false,r3:false,r4:false};let mut trace=Trace::new();
-    let result=still8(b,&STRICT,&mut ev,&mut trace);
+    work.core(3);
+    let result=still8_work(b,&STRICT,&mut ev,&mut trace, work);
     proof {if let Ok(s)=&result {s.info.public_observations(b.len() as nat);}}
     proof {
         let logical=crate::still_equivalence::native8(result);
@@ -789,9 +923,28 @@ pub fn try_decode_still16_logged(b: &[u8]) -> (r: (Result<Still16,TryError>,Trac
             ==> r.0==Err(TryError::Format(e)),
         match r.0 {Ok(s)=>s.info.ranges_within(b.len() as nat) && crate::allocation_model::returned_info(b@,crate::document_model::strict(),false,s.info.model_value()),_=>true},
 {
+    let mut work=crate::work::Work::new();
+    try_decode_still16_logged_work(b,&mut work)
+}
+
+pub(crate) fn try_decode_still16_logged_work(b: &[u8], work: &mut crate::work::Work) -> (r: (Result<Still16,TryError>,Tracked<AllocLog>))
+    ensures crate::work::still_bound(b@,*old(work),*final(work)),
+        crate::still_equivalence::G(b@,true,crate::still_equivalence::native16(r.0),r.1@.view()),
+        crate::still_equivalence::Prog(b@,true,crate::still_equivalence::native16(r.0),r.1@.view()),
+        crate::still_equivalence::only_still_sites(r.1@.view()),
+        match crate::still_equivalence::native16(r.0) {Ok(value)=>crate::still_equivalence::success_package(b@,true,value),_=>true},
+        match r.0 {Ok(s)=>paint::still_pixels(b@,STRICT,true,s.rgba16@),_=>true},
+        raster::fmt_eq(b@,STRICT,true,r.0),
+        match r.0 {Ok(s)=>raster::shape_matches(b@,STRICT,true,s.width,s.height,s.rgba16.len() as nat),_=>true},
+        forall|e: Error,ev: crate::document_model::Events|
+        crate::document_model::MW_p(b@,crate::document_model::strict())==crate::document_model::Outcome::Error(e,ev)
+            ==> r.0==Err(TryError::Format(e)),
+        match r.0 {Ok(s)=>s.info.ranges_within(b.len() as nat) && crate::allocation_model::returned_info(b@,crate::document_model::strict(),false,s.info.model_value()),_=>true},
+{
     proof {crate::walk_policy::profiles_project_exactly();}
     let mut ev=Events {r1:false,r3:false,r4:false};let mut trace=Trace::new();
-    let result=still16(b,&STRICT,&mut ev,&mut trace);
+    work.core(3);
+    let result=still16_work(b,&STRICT,&mut ev,&mut trace, work);
     proof {if let Ok(s)=&result {s.info.public_observations(b.len() as nat);}}
     proof {
         let logical=crate::still_equivalence::native16(result);
@@ -1956,7 +2109,7 @@ impl<'a> Frames<'a> {
 
     /// Weak selected-image continuation: preserve layout and source metadata.
     #[verifier::spinoff_prover]
-    fn draw_selected(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>) -> (r: Result<Events,TryError>)
+    fn draw_selected(&mut self,job: crate::frame_state::FrameJob<'a>,out_boundary: &mut usize,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>) -> (r: Result<Events,TryError>)
         requires old(self).strict_events_wf(),
             old(self).source_wf(),old(self).buffers_wf(),old(self).state.done(),job.wf(old(self).b@,old(self).doc),
             job.effective_dispose==2 ==> old(self).snapshot@==Some(old(self).canvas@)
@@ -1985,10 +2138,14 @@ impl<'a> Frames<'a> {
                 None=>false,
             },
             r.is_err() ==> matches!(r,Err(TryError::Format(_))),
+            r.is_ok() && job.reader.is_some() ==>
+                crate::frame_transport_model::next_frame(old(self).b@,(*final(out_boundary)) as nat)
+                ==crate::frame_transport_model::next_frame(old(self).b@,
+                    crate::frame_transport_model::frame_start(old(self).b@,old(self).doc.frame_ranges@[job.index as int])),
     {
         hide(raster::data);hide(raster::completed);hide(raster::inflated);
         hide(Doc::wf);hide(crate::document_model::frame_stream);
-        hide(crate::frame_transport_model::control_record);hide(crate::frame_transport_model::cursor_for);
+        hide(crate::frame_transport_model::control_record);
         proof {reveal(Frames::source_wf);reveal(Frames::buffers_wf);reveal(crate::frame_state::FrameJob::wf);crate::limits::caps_ok();self.source_context();}
         proof {job.data_context(self.b@,self.doc,self.pol);}
         let ghost before=self.canvas@;
@@ -2001,6 +2158,7 @@ impl<'a> Frames<'a> {
                     proof {self.reused_values(job,before);}
                 }else {
                     let mut src=job.reader.unwrap();
+                    let ghost src0=src;
                     proof {
                         assert(4*(f.y as int+f.h as int)*(w as int)<=self.canvas.len()) by (nonlinear_arith)
                             requires f.y as int+f.h as int<=h,0<=w,self.canvas.len()==4*(w as int)*(h as int);
@@ -2019,6 +2177,12 @@ impl<'a> Frames<'a> {
                         }
                         return Err(TryError::Format(e));
                     },Ok(())=>{}}
+                    // Carry the drained data reader's chunk boundary forward: it
+                    // selects the same next fcTL as this frame's data start, so
+                    // the next call's selector resumes past this frame's chunks.
+                    let bnd=src.boundary();
+                    proof {crate::reader::DataReader::start_pos_preserved(src0,src);}
+                    *out_boundary=bnd;
                 }
         proof {
             if job.effective_dispose==2 {composite::drawing_restores_before(before,self.canvas@,self.saved_pixels().unwrap(),w as nat,composite::rect(f.x,f.y,f.w,f.h),f.blend==1);}
@@ -2043,7 +2207,8 @@ impl<'a> Frames<'a> {
             final(self).b==old(self).b,final(self).pol==old(self).pol,final(self).base==old(self).base,
             final(self).saved.is_some()==old(self).saved.is_some(),
             r.is_err() ==> final(self).state.done() && matches!(r,Err(TryError::Format(_))),
-            r.is_ok() ==> final(self).state==job.resume,
+            r.is_ok() ==> final(self).state.index()==Some(job.index as nat+1)
+                && final(self).state.previous()==job.resume.previous(),
             job.effective_dispose==2 ==> final(self).snapshot@==Some(paint::disposed_reference(old(self).canvas@,old(self).snapshot@,
                 old(self).doc.ihdr.w as nat,previous_regions(job.previous))),
 
@@ -2057,14 +2222,15 @@ impl<'a> Frames<'a> {
     {
         hide(Doc::wf);hide(crate::frame_transport_model::control_record);
         proof {job.storage_context(self.b@,self.doc);}
-        let f=job.control;let resume=job.resume;
-        let ghost reuse=job.reader.is_none();
+        let f=job.control;let template=job.resume;let k=job.index;let disp=job.effective_dispose;
+        let reuse=job.reader.is_none();
         let ghost original=self.canvas@;
         let ghost reference=self.snapshot@;
         proof {paint::reference_disposal(original,self.saved_pixels(),reference,self.doc.ihdr.w as nat,previous_regions(job.previous));}
         proof {activity.record(crate::frame_activity::Site::DisposeSave);}
         self.dispose_and_save(job.previous,(f.x,f.y,f.w,f.h),job.effective_dispose);
-        let events=match self.draw_selected(job,Tracked(activity)) {Ok(events)=>events,Err(e)=>return Err(e)};
+        let mut bnd=0usize;
+        let events=match self.draw_selected(job,&mut bnd,Tracked(activity)) {Ok(events)=>events,Err(e)=>return Err(e)};
         proof {
             if reuse {
                 let zero=Seq::new(original.len(),|j: int| 0u8);
@@ -2078,6 +2244,9 @@ impl<'a> Frames<'a> {
                 original,self.canvas@,reuse);
         }
         proof {activity.record(crate::frame_activity::Site::Resume);}
+        // Reuse keeps the template (its data was drained by the constructor's
+        // default-image pass); otherwise resume at the carried forward boundary.
+        let resume=if reuse {template} else {crate::frame_state::resume_state(self.b,&self.doc,k,bnd,f,disp)};
         self.commit_source(resume);
         Ok(events)
     }
@@ -2098,7 +2267,8 @@ impl<'a> Frames<'a> {
             final(self).b==old(self).b,final(self).pol==old(self).pol,final(self).base==old(self).base,
             final(self).saved.is_some()==old(self).saved.is_some(),
             r.is_err() ==> final(self).state.done() && matches!(r,Err(TryError::Format(_))),
-            r.is_ok() ==> final(self).state==job.resume,
+            r.is_ok() ==> final(self).state.index()==Some(job.index as nat+1)
+                && final(self).state.previous()==job.resume.previous(),
             job.effective_dispose==2 ==> final(self).snapshot@==Some(paint::disposed_reference(old(self).canvas@,old(self).snapshot@,
                 old(self).doc.ihdr.w as nat,previous_regions(job.previous))),
             r.is_ok() ==> match crate::document_model::frame_stream(old(self).b@,old(self).doc.view(),job.index as nat) {

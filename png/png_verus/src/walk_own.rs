@@ -21,12 +21,13 @@ pub(crate) open spec fn result_view(result: Result<bool,WalkFail>, doc: Doc, sta
 
 /// Ok(true) finishes at IEND; Ok(false) continues with a preserved invariant.
 pub(crate) fn run(b: &[u8], base: usize, size: usize, chunk_offset: usize, pos: usize,
-    kind: Kind, rules: Rules, static_frames: bool, doc: &mut Doc, state: &mut State, ev: &mut Events)
+    kind: Kind, rules: Rules, static_frames: bool, doc: &mut Doc, state: &mut State, ev: &mut Events, work: &mut crate::work::Work)
     -> (r: Result<bool,WalkFail>)
     requires old(state).wf(*old(doc),b@),pos<=b.len(),base<=b.len(),size<=b.len()-base,
         matches!(kind,Kind::Trns) ==> crate::kind::seen_view(old(state).seen).contains(names::Name::Trns),
         matches!(kind,Kind::Idat) ==> chunk_offset+8==base,
-    ensures rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
+    ensures crate::work::core_bound(*old(work),*final(work),(4*size+64) as nat),
+        rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
         result_view(r,*final(doc),*final(state),pos,*final(ev))==m::own(b@,rules.view(),static_frames,
         old(state).view(*old(doc),pos,*old(ev)),kind.view(),base as nat,size as nat),
         final(ev).r3==old(ev).r3,final(ev).r4==old(ev).r4,
@@ -46,7 +47,7 @@ pub(crate) fn run(b: &[u8], base: usize, size: usize, chunk_offset: usize, pos: 
         Kind::Fctl=>run_fctl(b,base,size,chunk_offset,pos,kind,rules,static_frames,doc,state,ev),
         Kind::Fdat=>run_fdat(b,base,size,chunk_offset,pos,kind,rules,static_frames,doc,state,ev),
         Kind::Unknown(_)=>run_unknown(b,base,size,chunk_offset,pos,kind,rules,static_frames,doc,state,ev),
-        _=>run_ancillary(b,base,size,chunk_offset,pos,kind,rules,static_frames,doc,state,ev),
+        _=>run_ancillary(b,base,size,chunk_offset,pos,kind,rules,static_frames,doc,state,ev, work),
     }
 }
 
@@ -354,11 +355,12 @@ fn run_unknown(_b: &[u8], _base: usize, _size: usize, _chunk_offset: usize, _pos
 }
 
 fn run_ancillary(b: &[u8], base: usize, size: usize, _chunk_offset: usize, _pos: usize,
-    kind: Kind, rules: Rules, _static_frames: bool, doc: &mut Doc, _state: &mut State, ev: &mut Events)
+    kind: Kind, rules: Rules, _static_frames: bool, doc: &mut Doc, _state: &mut State, ev: &mut Events, work: &mut crate::work::Work)
     -> (r: Result<bool,WalkFail>)
     requires !matches!(kind,Kind::Ihdr|Kind::Plte|Kind::Idat|Kind::Iend|Kind::Trns|Kind::Actl|Kind::Fctl|Kind::Fdat|Kind::Unknown(_)),old(_state).wf(*old(doc),b@),_pos<=b.len(),base<=b.len(),size<=b.len()-base,
         matches!(kind,Kind::Idat) ==> _chunk_offset+8==base,
-    ensures rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
+    ensures crate::work::core_bound(*old(work),*final(work),(4*size+64) as nat),
+        rules.view()==crate::document_model::strict() ==> final(ev).r1==old(ev).r1,
         result_view(r,*final(doc),*final(_state),_pos,*final(ev))==m::own(b@,rules.view(),_static_frames,
         old(_state).view(*old(doc),_pos,*old(ev)),kind.view(),base as nat,size as nat),
         final(ev).r3==old(ev).r3,final(ev).r4==old(ev).r4,
@@ -372,7 +374,7 @@ fn run_ancillary(b: &[u8], base: usize, size: usize, _chunk_offset: usize, _pos:
     let ghost original_state=*_state;
     let ghost original_ev=*ev;
     proof {reveal(m::own);}
-    match walk_state::ancillary_values(kind,b,base,size,doc) {
+    match walk_state::ancillary_values(kind,b,base,size,doc, work) {
     Ok(())=>{},Err(e)=> {
         if rules.order.drop_invalid {walk_state::discard(doc,kind,ev);return Ok(false);}
         return Err(WalkFail::Format(e));

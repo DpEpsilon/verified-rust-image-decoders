@@ -108,6 +108,18 @@ pub(crate) fn raw_size(ihdr: &Ihdr, w: u32, h: u32) -> (r: u64)
         r<=layout::raw(ihdr.interlace,layout::bits(ihdr.view()),ihdr.w as nat,ihdr.h as nat),
         r<=8*(w as nat)*(h as nat)+layout::scanlines(ihdr.interlace,w as nat,h as nat),
 {
+    let mut work=crate::work::Work::new();
+    raw_size_work(ihdr,w,h,&mut work)
+}
+
+pub(crate) fn raw_size_work(ihdr: &Ihdr, w: u32, h: u32, work: &mut crate::work::Work) -> (r: u64)
+    requires ihdr.wf(),1<=w<=ihdr.w,1<=h<=ihdr.h,
+    ensures crate::work::core_bound(*old(work),*final(work),(7) as nat),
+        r==layout::raw(ihdr.interlace,layout::bits(ihdr.view()),w as nat,h as nat),
+        1<=r<=crate::alloc_guard::MAX_BYTES,
+        r<=layout::raw(ihdr.interlace,layout::bits(ihdr.view()),ihdr.w as nat,ihdr.h as nat),
+        r<=8*(w as nat)*(h as nat)+layout::scanlines(ihdr.interlace,w as nat,h as nat),
+{
     let bits=ihdr.bits_pp();
     proof {
         raw_budget(*ihdr,w,h);
@@ -117,12 +129,14 @@ pub(crate) fn raw_size(ihdr: &Ihdr, w: u32, h: u32) -> (r: u64)
     let mut r=0u64;
     let mut k=0usize;
     while k<pass_count(ihdr.interlace)
-        invariant ihdr.wf(),1<=w<=ihdr.w,1<=h<=ihdr.h,bits==layout::bits(ihdr.view()),
+        invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+k,
+            ihdr.wf(),1<=w<=ihdr.w,1<=h<=ihdr.h,bits==layout::bits(ihdr.view()),
             bits<=64,k<=layout::count(ihdr.interlace),
             r==layout::prefix(ihdr.interlace,bits as nat,w as nat,h as nat,k as nat),
             layout::raw(ihdr.interlace,bits as nat,w as nat,h as nat)<=crate::alloc_guard::MAX_BYTES,
         decreases layout::count(ihdr.interlace)-k,
     {
+        work.core(1);
         if let Some(p)=pass(ihdr.interlace,w,h,k) {
             let rb=row_bytes(ihdr,p.pw);
             proof {
@@ -209,6 +223,15 @@ pub(crate) fn over(s: [u8; 4], d: [u8; 4]) -> (r: [u8; 4])
     ensures r@==composite::over(s@,d@),
         forall|c: int| 0<=c<4 ==> #[trigger] r@[c] as int==composite::over_component(s@,d@,c),
 {
+    let mut work=crate::work::Work::new();
+    over_work(s,d,&mut work)
+}
+
+pub(crate) fn over_work(s: [u8; 4], d: [u8; 4], work: &mut crate::work::Work) -> (r: [u8; 4])
+    ensures crate::work::core_bound(*old(work),*final(work),(7) as nat),
+        r@==composite::over(s@,d@),
+        forall|c: int| 0<=c<4 ==> #[trigger] r@[c] as int==composite::over_component(s@,d@,c),
+{
     proof {composite::over_equations(s@,d@);}
     let sa = s[3] as u32;
     if sa == 255 {
@@ -222,14 +245,17 @@ pub(crate) fn over(s: [u8; 4], d: [u8; 4]) -> (r: [u8; 4])
     proof {composite::over_bounds(s[3],d[3],0,0);}
     let a = 255 * sa + da * (255 - sa);
     let mut o = [0u8; 4];
+    work.core(4);
     let mut i = 0;
     while i < 3
-        invariant i<=3,1<=sa<255,da<=255,
+        invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+4+i,
+            i<=3,1<=sa<255,da<=255,
             sa==s@[3] as u32,da==d@[3] as u32,
             a as int==composite::alpha(s@[3],d@[3]),255<=a<=65025,
             forall|c: int| 0<=c<i ==> #[trigger] o@[c] as int==composite::over_component(s@,d@,c),
         decreases 3-i,
     {
+        work.core(1);
         let sc=s[i] as u32;
         let dc=d[i] as u32;
         proof {composite::over_bounds(s[3],d[3],s[i as int],d[i as int]);}
@@ -321,10 +347,11 @@ impl<'o> Sink<'o> {
     /// the RGBA8 sinks receive values already converted to 8 bits).
     #[inline]
     #[verifier::spinoff_prover]
-    fn put(&mut self, width: u32,height: u32, x: u32, y: u32, px: [u16; 4])
+    fn put(&mut self, width: u32,height: u32, x: u32, y: u32, px: [u16; 4], work: &mut crate::work::Work)
         requires old(self).wf(width,height),x<width,y<height,
             !old(self).wide_view() ==> forall|i: int| 0<=i<4 ==> (#[trigger] px@[i])<=u8::MAX,
-        ensures final(self).shape()==old(self).shape(),final(self).wf(width,height),final(self).loan()==old(self).loan(),
+        ensures crate::work::core_bound(*old(work),*final(work),(11) as nat),
+            final(self).shape()==old(self).shape(),final(self).wf(width,height),final(self).loan()==old(self).loan(),
             final(self).pixels()==colour::place(old(self).shape(),old(self).pixels(),width as nat,x as nat,y as nat,px@),
     {
         proof {crate::limits::caps_ok();}
@@ -338,11 +365,13 @@ impl<'o> Sink<'o> {
                 let ghost before=out@;
                 let mut i = 0;
                 while i < 4
-                    invariant i<=4,o+4<=out.len(),out.len()==n,n==4*(width as nat)*(height as nat),n<=crate::alloc_guard::MAX_BYTES,
+                    invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+i,
+                        i<=4,o+4<=out.len(),out.len()==n,n==4*(width as nat)*(height as nat),n<=crate::alloc_guard::MAX_BYTES,
                         forall|j: int| 0<=j<4 ==> (#[trigger] px@[j])<=u8::MAX,
                         forall|j: int| 0<=j<n ==> #[trigger] out@[j]==if o<=j<o+i {(px@[j-o]) as u8}else{before[j]},
                     decreases 4-i,
                 {
+                    work.core(1);
                     out[o + i] = px[i] as u8;
                     i += 1;
                 }
@@ -355,10 +384,12 @@ impl<'o> Sink<'o> {
                 let ghost before=out@;
                 let mut i = 0;
                 while i < 4
-                    invariant i<=4,o+8<=out.len(),out.len()==n,n==8*(width as nat)*(height as nat),n<=crate::alloc_guard::MAX_BYTES,
+                    invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+i,
+                        i<=4,o+8<=out.len(),out.len()==n,n==8*(width as nat)*(height as nat),n<=crate::alloc_guard::MAX_BYTES,
                         forall|j: int| 0<=j<n ==> #[trigger] out@[j]==if o<=j<o+2*i {colour::physical(px@,true)[j-o]}else{before[j]},
                     decreases 4-i,
                 {
+                    work.core(1);
                     let word=px[i];
                     proof {colour::physical_word(word);}
                     out[o+2*i]=(word>>8) as u8;
@@ -376,8 +407,9 @@ impl<'o> Sink<'o> {
                 let o = 4 * ((*fy + y) as usize * *cw as usize + (*fx + x) as usize);
                 let ghost before=canvas@;
                 let s = [px[0] as u8, px[1] as u8, px[2] as u8, px[3] as u8];
-                let r = if *ov { over(s, [canvas[o], canvas[o + 1], canvas[o + 2], canvas[o + 3]]) } else { s };
+                let r = if *ov { over_work(s, [canvas[o], canvas[o + 1], canvas[o + 2], canvas[o + 3]], work) } else { s };
                 canvas[o..o + 4].copy_from_slice(&r);
+                work.core(4);
                 proof {assert(canvas@=~=colour::place(geometry,original,width as nat,x as nat,y as nat,px@));}
             }
         }
@@ -509,9 +541,10 @@ spec fn previous_view(prev: Option<&[u8]>) -> Option<Seq<u8>> {
 }
 
 /// MF equality, with the reconstructed prefix and untouched input suffix as invariants.
-fn unfilter(ft: u8, cur: &mut [u8], prev: Option<&[u8]>, bpp: usize)
+fn unfilter(ft: u8, cur: &mut [u8], prev: Option<&[u8]>, bpp: usize, work: &mut crate::work::Work)
     requires ft<=4,1<=bpp,match prev {Some(p)=>old(cur).len()<=p.len(),None=>true},
-    ensures final(cur).len()==old(cur).len(),
+    ensures crate::work::core_bound(*old(work),*final(work),(old(cur).len() as nat) as nat),
+        final(cur).len()==old(cur).len(),
         final(cur)@==filters::mf(ft,old(cur)@,previous_view(prev),bpp as nat,old(cur).len() as nat),
 {
     let ghost input=cur@;
@@ -520,11 +553,13 @@ fn unfilter(ft: u8, cur: &mut [u8], prev: Option<&[u8]>, bpp: usize)
     let n = cur.len();
     let mut i = 0;
     while i < n
-        invariant i<=n,n==cur.len(),n==input.len(),ft<=4,1<=bpp,
+        invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+i,
+            i<=n,n==cur.len(),n==input.len(),ft<=4,1<=bpp,
             match prev {Some(p)=>n<=p.len(),None=>true},prior==previous_view(prev),
             filters::ready(ft,input,prior,bpp as nat,cur@,i as nat),
         decreases n-i,
     {
+        work.core(1);
         let a = if i >= bpp { cur[i - bpp] } else { 0 };
         let b = match prev {
             Some(p) => p[i],
@@ -551,11 +586,12 @@ fn unfilter(ft: u8, cur: &mut [u8], prev: Option<&[u8]>, bpp: usize)
 /// Reconstruct one Raw row from the preceding reconstructed row in this pass.
 /// Prefix/suffix frame conditions exclude writes to previous rows and unread bytes.
 fn unfilter_raw_row(raw: &mut [u8],pos: usize,rb: usize,bpp: usize,
-    base: Ghost<nat>,row: u32,original: Ghost<Seq<u8>>) -> (result: Result<(),Error>)
+    base: Ghost<nat>,row: u32,original: Ghost<Seq<u8>>, work: &mut crate::work::Work) -> (result: Result<(),Error>)
     requires bpp>=1,pos as nat+1+rb as nat<=old(raw).len(),
         pos as nat==filters::position(base@,rb as nat,row as nat),
         filters::pass_ready(original@,old(raw)@,base@,rb as nat,bpp as nat,row as nat),
-    ensures final(raw).len()==old(raw).len(),
+    ensures crate::work::core_bound(*old(work),*final(work),(rb as nat) as nat),
+        final(raw).len()==old(raw).len(),
         forall|j: int| 0<=j<=pos ==> #[trigger] final(raw)@[j]==old(raw)@[j],
         forall|j: int| pos as int+1+rb as int<=j<old(raw).len() ==> #[trigger] final(raw)@[j]==old(raw)@[j],
         match result {
@@ -591,7 +627,7 @@ fn unfilter_raw_row(raw: &mut [u8],pos: usize,rb: usize,bpp: usize,
                     #[trigger] cur@[j]==filters::row_data(original@,base@,rb as nat,row as nat)[j] by {}
             }
         }
-        unfilter(ft,cur,prev,bpp);
+        unfilter(ft,cur,prev,bpp, work);
         assert(cur@==filters::pass_row(original@,base@,rb as nat,bpp as nat,row as nat));
     }
     proof {
@@ -745,9 +781,10 @@ impl<'b> Colour<'b> {
         && forall|j: int| 0<=j<3 ==> #[trigger] self.key@[j]==colour::key(self.view(),j as nat)
     }
     closed spec fn channels(self) -> nat {if self.ct==0 || self.ct==3 {1nat}else if self.ct==2 {3nat}else if self.ct==4 {2nat}else{4nat}}
-    fn new(doc: &Doc, b: &'b [u8]) -> (r: Colour<'b>)
+    fn new(doc: &Doc, b: &'b [u8], work: &mut crate::work::Work) -> (r: Colour<'b>)
         requires doc.wf(b@),doc.ihdr.ct==3 ==> doc.plte.is_some(),
-        ensures r.wf(),r.ct==doc.ihdr.ct,r.depth==doc.ihdr.depth,
+        ensures crate::work::core_bound(*old(work),*final(work),(6) as nat),
+            r.wf(),r.ct==doc.ihdr.ct,r.depth==doc.ihdr.depth,
             r.plte.len()/3==crate::document_model::entries(doc.view()),
             r.view()==colour::from_doc(doc.view(),b@),
     {
@@ -763,6 +800,7 @@ impl<'b> Colour<'b> {
             assert(o as int+n as int<=b.len());Some(&b[o..o+n])
         },None=>None};
         let mut key = [0u16; 3];
+        work.core(3);
         if let Some(t) = trns {
             if doc.ihdr.ct == 0 || doc.ihdr.ct == 2 {
                 let depth=doc.ihdr.depth;
@@ -770,12 +808,14 @@ impl<'b> Colour<'b> {
                 let mask: u32 = (1u32 << depth) - 1;
                 let mut j = 0;
                 while j + 1 < t.len() && j / 2 < 3
-                    invariant j<=6,j%2==0,j<=t.len(),
+                    invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+3+j/2,
+                        j<=6,j%2==0,j<=t.len(),
                         forall|q: int| 0<=q<3 ==> #[trigger] key@[q]==if 2*q<j {
                             (crate::model::be16(t@,2*q) as u32&mask) as u16
                         }else{0u16},
                     decreases 6-j,
                 {
+                    work.core(1);
                     let word=be16(t,j);
                     let masked=word as u32&mask;
                     proof {assert(masked<=word as u32) by (bit_vector) requires masked==(word as u32&mask);}
@@ -890,13 +930,14 @@ fn pass_coordinate(n: u32,origin: u32,step: u32,index: u32) -> (r: u32)
 
 /// Read a reconstructed row and write only within the selected destination.
 fn draw_row(colour: &Colour<'_>,line: &[u8],w: u32,h: u32,x0: u32,dx: u32,pw: u32,y: u32,
-    wide: bool,pol: &Policy,ev: &mut Events,sink: &mut Sink<'_>) -> (result: Result<(),Error>)
+    wide: bool,pol: &Policy,ev: &mut Events,sink: &mut Sink<'_>, work: &mut crate::work::Work) -> (result: Result<(),Error>)
     requires colour.wf(),old(sink).wf(w,h),wide==old(sink).wide_view(),
         1<=pw<=w<=crate::limits::PNG_WIRE_MAX,w<=crate::limits::MAX_DIMENSION,1<=dx<=8,y<h,
         4*(w as int)<=crate::limits::MAX_OUTPUT,4*(w as int)<=crate::alloc_guard::MAX_BYTES,
         pw==layout::span(w as nat,x0 as nat,dx as nat),
         line.len()==layout::scan_bytes(colour.channels()*(colour.depth as nat),pw as nat),
-    ensures final(sink).shape()==old(sink).shape(),final(sink).wf(w,h),final(sink).loan()==old(sink).loan(),
+    ensures crate::work::core_bound(*old(work),*final(work),(12*pw) as nat),
+        final(sink).shape()==old(sink).shape(),final(sink).wf(w,h),final(sink).loan()==old(sink).loan(),
         composite::drawing_frame(old(sink).pixels(),final(sink).pixels(),old(sink).shape(),w as nat,h as nat),
         final(ev).r1==old(ev).r1,final(ev).r4==old(ev).r4,
         result.is_ok() ==> final(ev).r3==(old(ev).r3 || (pol.palette_index==PaletteIndex::Black && colour.ct==3
@@ -923,7 +964,8 @@ fn draw_row(colour: &Colour<'_>,line: &[u8],w: u32,h: u32,x0: u32,dx: u32,pw: u3
     proof {crate::still_recovery::row_start(colour.ct,colour.depth,(colour.plte.len()/3) as nat,line@,pol.palette_index==PaletteIndex::Black);}
     let mut c=0u32;
     while c<pw
-        invariant c<=pw,colour.wf(),sink.wf(w,h),sink.shape()==old(sink).shape(),sink.loan()==old(sink).loan(),wide==sink.wide_view(),
+        invariant work.seg_steps@==old(work).seg_steps@,old(work).core_steps@<=work.core_steps@<=old(work).core_steps@+12*c,
+            c<=pw,colour.wf(),sink.wf(w,h),sink.shape()==old(sink).shape(),sink.loan()==old(sink).loan(),wide==sink.wide_view(),
             geometry==sink.shape(),before==old(sink).pixels(),
             composite::drawing_frame(before,sink.pixels(),geometry,w as nat,h as nat),
             sink.pixels()==colour::draw_prefix(colour.view(),line@,geometry,before,w as nat,x0 as nat,dx as nat,y as nat,c as nat,wide,pol.palette_index==PaletteIndex::Black),
@@ -937,6 +979,7 @@ fn draw_row(colour: &Colour<'_>,line: &[u8],w: u32,h: u32,x0: u32,dx: u32,pw: u3
                 forall|x: nat| x<c ==> (#[trigger] raster::palette_sample(line@,colour.depth,x) as nat)<colour.plte.len()/3,
         decreases pw-c,
     {
+        work.core(1);
         proof {
             assert((pw as int)*(colour.channels()*(colour.depth as nat))<=8*(line.len() as int));
             assert((c as int+1)*colour.channels()*(colour.depth as int)<=8*(line.len() as int)) by (nonlinear_arith)
@@ -949,7 +992,7 @@ fn draw_row(colour: &Colour<'_>,line: &[u8],w: u32,h: u32,x0: u32,dx: u32,pw: u3
         let px=match colour.pixel(line,c as usize,wide,pol,ev) {Ok(px)=>px,Err(e)=>return Err(e)};
         proof {colour::draw_step(colour.view(),line@,geometry,before,w as nat,x0 as nat,dx as nat,y as nat,c as nat,wide,pol.palette_index==PaletteIndex::Black,px@);}
         let ghost prior=sink.pixels();
-        sink.put(w,h,x0+c*dx,y,px);
+        sink.put(w,h,x0+c*dx,y,px, work);
         proof {
             colour::place_drawing_frame(geometry,prior,w as nat,h as nat,x0 as nat+c as nat*dx as nat,y as nat,px@);
             composite::drawing_frame_transitive(before,prior,sink.pixels(),geometry,w as nat,h as nat);
@@ -988,11 +1031,12 @@ pub(crate) open spec fn raster_context(doc: Doc,w: u32,h: u32,pol: Policy) -> ra
 fn decode_exact<S: Segments>(
     doc: &Doc,b: &[u8],src: &mut S,raw: &mut [u8],w: u32,h: u32,
     pol: &Policy,ev: &mut Events,sink: &mut Sink<'_>,
-) -> (result: Result<(),Error>)
+work: &mut crate::work::Work) -> (result: Result<(),Error>)
     requires doc.wf(b@),doc.ihdr.ct==3 ==> doc.plte.is_some(),doc.ihdr.wf(),1<=w<=doc.ihdr.w,1<=h<=doc.ihdr.h,
         old(src).wf(),old(src).pos()==0,old(sink).wf(w,h),
         layout::raw(doc.ihdr.interlace,layout::bits(doc.ihdr.view()),w as nat,h as nat)==old(raw).len(),
-    ensures final(src).wf(),final(src).concat()==old(src).concat(),
+    ensures crate::work::image_bound(*old(work),*final(work),old(src).concat().len(),layout::raw(doc.ihdr.interlace,layout::bits(doc.ihdr.view()),w as nat,h as nat),old(src).seg_count(),64),
+        final(src).wf(),final(src).concat()==old(src).concat(),
         final(src).source_frame()==old(src).source_frame(),final(src).seg_count()==old(src).seg_count(),
         final(src).pos()<=final(src).concat().len(),final(raw).len()==old(raw).len(),
         final(sink).shape()==old(sink).shape(),final(sink).wf(w,h),final(sink).loan()==old(sink).loan(),
@@ -1020,10 +1064,13 @@ fn decode_exact<S: Segments>(
     let ghost ctx=raster_context(*doc,w,h,*pol);
     let ghost envelope=raster::inflated(old(src).concat(),ctx,*pol);
     let ihdr=&doc.ihdr;
-    let r=raw_size(ihdr,w,h);
+    let r=raw_size_work(ihdr,w,h, work);
     proof {crate::limits::caps_ok();}
     let ghost data_fault=inflate_error(old(src).concat(),layout::raw(doc.ihdr.interlace,layout::bits(doc.ihdr.view()),w as nat,h as nat),*pol);
     let res=inflate_zlib_into(src,raw,pol.inflate_options());
+    work.inflate(res.core_steps,res.seg_steps);
+    let ghost inflated_core=work.core_steps@;
+    let ghost inflated_seg=work.seg_steps@;
     let checked=image_status(res.status,res.produced,r);
     proof {
         let expected=inflate_verus::model::Inflate(old(src).concat(),r as nat,
@@ -1056,7 +1103,7 @@ fn decode_exact<S: Segments>(
     }
     let bpp=ihdr.bpp();
     let wide=sink.wide();
-    let colour=Colour::new(doc,b);
+    let colour=Colour::new(doc,b, work);
     let ghost inflated=raw@;
     let ghost target=raster::scan(inflated,ctx,0);
     let ghost conversion=colour.view();
@@ -1066,10 +1113,12 @@ fn decode_exact<S: Segments>(
     }
     assert(raster::data(old(src).concat(),ctx,*pol)==Some(target));
     proof {crate::still_recovery::start(inflated,ctx);}
+    let ghost rows_start=work.core_steps@;
     let mut pos=0usize;
     let mut k=0usize;
     while k<pass_count(ihdr.interlace)
-        invariant doc.wf(b@),ihdr==&doc.ihdr,ihdr.wf(),1<=w<=ihdr.w,1<=h<=ihdr.h,
+        invariant old(work).core_steps@<=work.core_steps@<=rows_start+100*pos+k, rows_start<=inflated_core+6, inflated_core<=old(work).core_steps@+7+inflate_verus::limits::C_IN*old(src).concat().len()+inflate_verus::limits::C_OUT*r+inflate_verus::limits::C_INFL_FIXED, work.seg_steps@==inflated_seg,old(work).seg_steps@<=inflated_seg<=old(work).seg_steps@+inflate_verus::limits::C_SEG*(old(src).seg_count()+1),
+            doc.wf(b@),ihdr==&doc.ihdr,ihdr.wf(),1<=w<=ihdr.w,1<=h<=ihdr.h,
             k<=layout::count(ihdr.interlace),raw.len()==r,r==old(raw).len(),
             r==layout::raw(ihdr.interlace,layout::bits(ihdr.view()),w as nat,h as nat),r<=crate::alloc_guard::MAX_BYTES,
             pos==layout::prefix(ihdr.interlace,layout::bits(ihdr.view()),w as nat,h as nat,k as nat),
@@ -1094,6 +1143,7 @@ fn decode_exact<S: Segments>(
             src.seg_count()==old(src).seg_count(),src.pos()<=src.concat().len(),
         decreases layout::count(ihdr.interlace)-k,
     {
+        work.core(1);
         proof {raster::scan_step(inflated,ctx,k as nat);}
         if let Some(p)=pass(ihdr.interlace,w,h,k) {
             let bytes=row_bytes(ihdr,p.pw);
@@ -1110,8 +1160,10 @@ fn decode_exact<S: Segments>(
             proof {filters::pass_start(inflated,raw@,base,rb as nat,bpp as nat);}
             let mut row=0u32;
             while row<p.ph
-                invariant doc.wf(b@),ihdr==&doc.ihdr,ihdr.wf(),1<=w<=ihdr.w,1<=h<=ihdr.h,
-                    raw.len()==r,r==old(raw).len(),r<=crate::alloc_guard::MAX_BYTES,k<layout::count(ihdr.interlace),
+                invariant old(work).core_steps@<=work.core_steps@<=rows_start+100*pos+k+1, rows_start<=inflated_core+6, inflated_core<=old(work).core_steps@+7+inflate_verus::limits::C_IN*old(src).concat().len()+inflate_verus::limits::C_OUT*r+inflate_verus::limits::C_INFL_FIXED, work.seg_steps@==inflated_seg,old(work).seg_steps@<=inflated_seg<=old(work).seg_steps@+inflate_verus::limits::C_SEG*(old(src).seg_count()+1),
+                    doc.wf(b@),ihdr==&doc.ihdr,ihdr.wf(),1<=w<=ihdr.w,1<=h<=ihdr.h,
+                    raw.len()==r,r==old(raw).len(),r<=crate::alloc_guard::MAX_BYTES,k<layout::count(ihdr.interlace),k<7,
+                    r==layout::raw(ihdr.interlace,layout::bits(ihdr.view()),w as nat,h as nat),
                     base==layout::prefix(ihdr.interlace,layout::bits(ihdr.view()),w as nat,h as nat,k as nat),
                     row<=p.ph,1<=p.pw<=w,1<=p.ph<=h,1<=p.dx<=8,1<=p.dy<=8,
                     inflated.len()==r,filters::pass_ready(inflated,raw@,base,rb as nat,bpp as nat,row as nat),
@@ -1143,12 +1195,13 @@ fn decode_exact<S: Segments>(
                     src.seg_count()==old(src).seg_count(),src.pos()<=src.concat().len(),
                 decreases p.ph-row,
             {
+                work.core(1);
                 proof {
                     row_extent(base,p.ph as nat,rb as nat,row as nat,r as nat);
                     raster::pass_step(inflated,ctx,k as nat,row as nat);
                 }
                 let ghost before_step=raw@;
-                match unfilter_raw_row(raw,pos,rb,bpp,Ghost(base),row,Ghost(inflated)) {
+                match unfilter_raw_row(raw,pos,rb,bpp,Ghost(base),row,Ghost(inflated), work) {
                     Err(e)=>{
                         proof {
                             filters::first_invalid_intro(inflated,raw@,ihdr.interlace,layout::bits(ihdr.view()),
@@ -1176,7 +1229,14 @@ fn decode_exact<S: Segments>(
                 }
                 let y=pass_coordinate(h,p.y0,p.dy,row);
                 let ghost prior_pixels=sink.pixels();
-                let row_result=draw_row(&colour,cur,w,h,p.x0,p.dx,p.pw,y,wide,pol,ev,sink);
+                proof {
+                    assert(layout::bits(ihdr.view())>=1);
+                    assert(p.pw as int<=p.pw as int*layout::bits(ihdr.view())) by (nonlinear_arith)
+                        requires p.pw>=1,layout::bits(ihdr.view())>=1;
+                    assert(p.pw as int*layout::bits(ihdr.view())<=8*rb);
+                    assert(p.pw as int<=8*rb);
+                }
+                let row_result=draw_row(&colour,cur,w,h,p.x0,p.dx,p.pw,y,wide,pol,ev,sink, work);
                 proof {composite::drawing_frame_transitive(before_pixels,prior_pixels,sink.pixels(),drawing_shape,w as nat,h as nat);}
                 assert(row_result==raster::row_result(inflated,ctx,k as nat,row as nat));
                 match row_result {Err(e)=>{assert(target==Err(e));return Err(e);},Ok(())=>{}}
@@ -1249,14 +1309,47 @@ pub(crate) fn decode_image<S: Segments>(
             final(raw)@.take(raster::raw(raster_context(*doc,w,h,*pol)) as int),
             raster_context(*doc,w,h,*pol),raster::count(raster_context(*doc,w,h,*pol))),
 {
+    let mut work=crate::work::Work::new();
+    decode_image_work(doc,b,src,raw,w,h,pol,ev,sink,&mut work)
+}
+
+pub(crate) fn decode_image_work<S: Segments>(
+    doc: &Doc,b: &[u8],src: &mut S,raw: &mut [u8],w: u32,h: u32,
+    pol: &Policy,ev: &mut Events,sink: &mut Sink<'_>,
+work: &mut crate::work::Work) -> (result: Result<(),Error>)
+    requires doc.wf(b@),doc.ihdr.ct==3 ==> doc.plte.is_some(),doc.ihdr.wf(),1<=w<=doc.ihdr.w,1<=h<=doc.ihdr.h,
+        old(src).wf(),old(src).pos()==0,old(sink).wf(w,h),
+        layout::raw(doc.ihdr.interlace,layout::bits(doc.ihdr.view()),w as nat,h as nat)<=old(raw).len(),
+    ensures crate::work::image_bound(*old(work),*final(work),old(src).concat().len(),layout::raw(doc.ihdr.interlace,layout::bits(doc.ihdr.view()),w as nat,h as nat),old(src).seg_count(),128),
+        final(src).wf(),final(src).concat()==old(src).concat(),
+        final(src).source_frame()==old(src).source_frame(),final(src).seg_count()==old(src).seg_count(),
+        final(src).pos()<=final(src).concat().len(),final(raw).len()==old(raw).len(),
+        final(sink).shape()==old(sink).shape(),final(sink).wf(w,h),final(sink).loan()==old(sink).loan(),
+        composite::drawing_frame(old(sink).pixels(),final(sink).pixels(),old(sink).shape(),w as nat,h as nat),
+        result.is_ok() ==> paint::progress(
+            raster::inflated(old(src).concat(),raster_context(*doc,w,h,*pol),*pol).out,
+            raster_context(*doc,w,h,*pol),colour::from_doc(doc.view(),b@),old(sink).shape(),
+            old(sink).pixels(),final(sink).pixels(),raster::count(raster_context(*doc,w,h,*pol)),0,
+            pol.palette_index==PaletteIndex::Black),
+        final(ev).r1==old(ev).r1,final(ev).r4==old(ev).r4,
+        result.is_ok() ==> final(ev).r3==(old(ev).r3 || crate::still_recovery::R3(
+            raster::inflated(old(src).concat(),raster_context(*doc,w,h,*pol),*pol).out,raster_context(*doc,w,h,*pol))),
+        match inflate_error(old(src).concat(),layout::raw(doc.ihdr.interlace,layout::bits(doc.ihdr.view()),w as nat,h as nat),*pol) {
+            Some(e)=>result==Err(e),None=>true},
+        raster::data(old(src).concat(),raster_context(*doc,w,h,*pol),*pol)==Some(result),
+        result.is_ok() ==> raster::completed(
+            raster::inflated(old(src).concat(),raster_context(*doc,w,h,*pol),*pol).out,
+            final(raw)@.take(raster::raw(raster_context(*doc,w,h,*pol)) as int),
+            raster_context(*doc,w,h,*pol),raster::count(raster_context(*doc,w,h,*pol))),
+{
     hide(Doc::wf);hide(inflate_verus::model::Inflate);
-    let r=raw_size(&doc.ihdr,w,h);
+    let r=raw_size_work(&doc.ihdr,w,h, work);
     proof {crate::limits::caps_ok();}
     let ghost prefix_after;
     let result;
     {
         let prefix=&mut raw[..r as usize];
-        result=decode_exact(doc,b,src,prefix,w,h,pol,ev,sink);
+        result=decode_exact(doc,b,src,prefix,w,h,pol,ev,sink, work);
         proof {prefix_after=prefix@;}
     }
     proof {assert(raw@.take(r as int) =~= prefix_after);}

@@ -62,14 +62,24 @@ proof fn lemma_crc_update(register: u32, byte: u8)
 pub(crate) fn crc32(data: &[u8]) -> (result: u32)
     ensures result == crc(data@),
 {
+    let mut work=crate::work::Work::new();
+    crc32_work(data,&mut work)
+}
+
+pub(crate) fn crc32_work(data: &[u8], work: &mut crate::work::Work) -> (result: u32)
+    ensures crate::work::core_bound(*old(work),*final(work),(data.len() as nat) as nat),
+        result == crc(data@),
+{
     let table = &TABLE;
     let mut c: u32 = 0xFFFF_FFFF;
     let mut i = 0usize;
     while i < data.len()
-        invariant i <= data.len(), c == crc_register(data@.subrange(0, i as int)),
+        invariant work.seg_steps@==old(work).seg_steps@, work.core_steps@==old(work).core_steps@+i,
+            i <= data.len(), c == crc_register(data@.subrange(0, i as int)),
             forall|j: int| 0 <= j < 256 ==> table@[j] == crc_bits(j as u32, 8),
         decreases data.len() - i,
     {
+        work.core(1);
         let x = data[i];
         let index = ((c ^ x as u32) & 0xFF) as usize;
         proof {

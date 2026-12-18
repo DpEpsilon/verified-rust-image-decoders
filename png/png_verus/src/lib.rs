@@ -135,6 +135,7 @@ mod walk_policy;
 mod walk_state;
 mod walk_own;
 mod walk_step;
+pub mod work;
 #[cfg(verus_only)]
 mod m4_fixed_witness_model;
 #[cfg(verus_only)]

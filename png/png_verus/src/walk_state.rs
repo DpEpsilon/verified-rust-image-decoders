@@ -144,10 +144,11 @@ pub(crate) fn discard(doc: &mut Doc, kind: crate::kind::Kind, ev: &mut Events)
     crate::info::discard(&mut doc.info,kind);
 }
 
-pub(crate) fn ancillary_values(kind: crate::kind::Kind, b: &[u8], base: usize, size: usize, doc: &mut Doc)
+pub(crate) fn ancillary_values(kind: crate::kind::Kind, b: &[u8], base: usize, size: usize, doc: &mut Doc, work: &mut crate::work::Work)
     -> (r: Result<(),crate::png::Error>)
     requires old(doc).wf(b@),base<=b.len(),size<=b.len()-base,
-    ensures final(doc).ihdr==old(doc).ihdr,final(doc).idat_first==old(doc).idat_first,
+    ensures crate::work::core_bound(*old(work),*final(work),(4*size+64) as nat),
+        final(doc).ihdr==old(doc).ihdr,final(doc).idat_first==old(doc).idat_first,
         match r {
             Err(e)=>*final(doc)==*old(doc) && crate::metadata_model::parse(kind.view(),
                 b@.subrange(base as int,base as int+size as int),old(doc).ihdr.ct,old(doc).ihdr.depth,
@@ -162,7 +163,7 @@ pub(crate) fn ancillary_values(kind: crate::kind::Kind, b: &[u8], base: usize, s
     let ghost parsed=crate::metadata_model::parse(kind.view(),b@.subrange(base as int,base as int+size as int),
         doc.ihdr.ct,doc.ihdr.depth,m::entries(doc.view()));
     let entries=doc.palette_entries();
-    let profile=match crate::info::parse_and_store(&mut doc.info,kind,b,base,size,entries) {
+    let profile=match crate::info::parse_and_store_work(&mut doc.info,kind,b,base,size,entries, work) {
         Err(e)=>return Err(e),Ok(r)=>r,
     };
     if let Some(profile)=profile {doc.iccp=Some(profile);}

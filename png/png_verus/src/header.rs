@@ -107,9 +107,21 @@ pub(crate) fn prefix(b: &[u8]) -> (r: Result<(Ihdr, usize), Error>)
         Ok((h, next)) => h.wf() && 8 < next <= b.len() && model::mh(b@) == Ok((h.view(), next as nat)),
     },
 {
+    let mut work=crate::work::Work::new();
+    prefix_work(b,&mut work)
+}
+
+pub(crate) fn prefix_work(b: &[u8], work: &mut crate::work::Work) -> (r: Result<(Ihdr, usize), Error>)
+    ensures crate::work::core_bound(*old(work),*final(work),(b.len() as nat) as nat),
+        match r {Ok((_,next))=>final(work).core_steps@<=old(work).core_steps@+next,Err(_)=>true},
+        match r {
+        Err(e) => model::mh(b@) == Err(e),
+        Ok((h, next)) => h.wf() && 8 < next <= b.len() && model::mh(b@) == Ok((h.view(), next as nat)),
+    },
+{
     if b.len() as u64 > MAX_INPUT { return Err(Error::FileTooLarge); }
     if !signature(b) { return Err(Error::BadSignature); }
-    let c = match chunk_at(b, 8) { Ok(c) => c, Err(e) => return Err(e) };
+    let c = match crate::framing::chunk_at_work(b, 8, work) { Ok(c) => c, Err(e) => return Err(e) };
     if !c.crc_ok { return Err(Error::CrcMismatch); }
     let is_ihdr = c.ty[0] == b'I' && c.ty[1] == b'H' && c.ty[2] == b'D' && c.ty[3] == b'R';
     proof { if is_ihdr { assert(c.ty@ =~= seq![b'I', b'H', b'D', b'R']); } }
