@@ -1423,3 +1423,5 @@ b03ac2786a60b29c4580da642f3e3170c62da323ac5676afd5421a49e3dba077  direct-gate3-p
 47c5c61448aaa56af75f4dd58e6906ce2e4ff98512e711d81b1043a9e224e2fd  direct-gate3-phaseE-step2plumbing-i686-0908.json
 33507c95a098260172eb23f2ecffa6543320c489f275d5ddd6baa8a9fb78f69e  direct-gate3-phaseE-step2fused-host-0910.json
 14bf157a78ec25a2a37f99ec8c7c424d53037a166343053e32ae6343918fca2d  direct-gate3-phaseE-step2fused-i686-0911.json
+7937de19cac7699ac374f94abb177ec2b376a3914f19b8f14f773ec4c92baee2  direct-gate3-phaseE-step2oom-host-0915.json
+f0c272340052fe98ecc9dd8399ff87cb7b7e06a5a406cfb2d4b14011d72dedbf  direct-gate3-phaseE-step2oom-i686-0916.json

@@ -2023,6 +2023,7 @@ impl<'a> Frames<'a> {
             matches!(r,Err(TryError::OutOfMemory(_))) ==> crate::alloc_guard::sites::log_tied(r,final(self).log_view()),
             matches!(r,Ok(None)) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
     {
         self.next_logged()
     }
@@ -2319,6 +2320,7 @@ impl<'a> Frames<'a> {
             old(self).history==prior_receiver.history,old(self).pixel_history==prior_receiver.pixel_history,old(self).log_view()==prior_receiver.log_view(),
             job.wf(old(self).b@,old(self).doc),prior_receiver.state.index()==Some(job.index as nat),job.previous==prior_receiver.state.previous(),
             old(self).restores_previous(job.previous),crate::frame_state::previous_needs_saved(job.previous) ==> old(self).saved.is_some(),
+            old(work).core_steps@==0,old(work).seg_steps@==0,
         ensures prior_receiver.model_policy()==STRICT ==> crate::frame_equivalence::Prog_ITER_native(prior_receiver.model_input(),prior_receiver.model_document(),prior_receiver.history_view(),r,final(self).log_view()),
             final(self).strict_events_wf(),
             prior_receiver.model_policy()==STRICT ==> match r {Ok(Some(view))=>!view.is_recovered(),_=>true},
@@ -2359,6 +2361,10 @@ impl<'a> Frames<'a> {
             final(self).log_view()==prior_receiver.log_view()+if prior_receiver.saved_call() && prior_receiver.saved.is_none()
                 {seq![(AllocSite::Saved,prior_receiver.canvas@.len(),final(self).saved.is_some())]}
                 else {Seq::<(AllocSite,nat,bool)>::empty()},
+            // Phase E (T12): the OOM branch (Saved reservation failed) runs no
+            // decode and never touches the fresh per-call `work` counter, so its
+            // recorded delta is zero — below C_CALL*(Delta_n+A_n+A_{n-1}+N).
+            matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
     {
         hide(Frames::buffers_wf);hide(Frames::allocation_wf);
         hide(iterdata::is_saved_at);hide(iterdata::prefix);hide(iterdata::frame_ok);hide(raster::document_data);
@@ -2471,6 +2477,11 @@ impl<'a> Frames<'a> {
             final(self).log_view()==prior_receiver.log_view()+if prior_receiver.saved_call() && prior_receiver.saved.is_none()
                 {seq![(AllocSite::Saved,prior_receiver.canvas@.len(),final(self).saved.is_some())]}
                 else {Seq::<(AllocSite,nat,bool)>::empty()},
+            // Phase E (T12): a completed selection only errors via the frame
+            // decoder (a format fault), never OutOfMemory (the Saved reservation
+            // was already taken in `selected_logged`). Lets the caller discharge
+            // its OOM-is-zero-work postcondition on this branch.
+            r.is_err() ==> matches!(r,Err(TryError::Format(_))),
     {
         hide(Frames::buffers_wf);hide(Frames::allocation_wf);hide(iterdata::result_eq);
         hide(iterdata::is_saved_at);hide(iterdata::prefix);hide(iterdata::frame_ok);hide(raster::document_data);
@@ -2676,6 +2687,7 @@ impl<'a> Frames<'a> {
                 else {Seq::<(AllocSite,nat,bool)>::empty()},
             matches!(r,Ok(None)) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
     {
         let ghost prior_receiver=*self;
         let tracked mut activity=crate::frame_activity::Trace::new();

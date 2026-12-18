@@ -2284,3 +2284,55 @@ disposal/save/normalization accounting. Those re-verify the full `try_next`
 success contract and are the deep cross-module build the council flagged;
 deferred to a later session. Step 3 (P/G `try_new` charge and the σ_n sum wired
 to `gap_sum_bounded`) is unstarted.
+
+## M6 T12 GATE 3 Phase E — step-2 OOM/SavedAt path proved zero (2026-12-18)
+
+**The per-call work-delta ensures now also covers the OutOfMemory (SavedAt) return
+path of `try_next` with a machine-checked `last_call_core = 0 ∧ last_call_seg =
+0`.** When the `Saved` reservation at call `SavedAt_p(b) = Some(n)` fails,
+`ensure_saved` returns `OutOfMemory` before any decode, so the fresh per-call
+`work` counter is never advanced — the recorded delta is 0, trivially below
+`C_CALL·(Δ_n + A_n + A_{n−1} + N·[SavedAt_p(b)=Some(n)])`. (The `N` zero-fill term
+is reached only on the *success* SavedAt call that actually allocates and fills
+the buffer; a failed reservation does no fill, so zero is the correct value here,
+not `N`.) Full host **915** and i686 **916** each verify **7,436 goals, zero
+errors**, `accepted=True`, count unchanged. Host wall **1,128s**, i686 **1,104s**.
+Evidence `evidence/direct-gate3-phaseE-step2oom-{host-0915,i686-0916}.json`, sealed
+into `evidence/SHA256SUMS`; RUNLOG rows 915/916 (913 bad-module-name probe and 914
+NO-CREDIT `--verify-module png` probe precede them). No commit.
+
+Mechanics: `selected_logged` gains `requires old(work).core_steps@ == 0 ∧
+old(work).seg_steps@ == 0` (the same fresh-counter precondition `terminal_logged`
+already carries, supplied by `next_logged`) and `ensures matches!(r,Err(OutOfMemory
+(_))) ⇒ last_call_core() == 0 ∧ last_call_seg() == 0`. Nothing between function
+entry and the OOM record site touches `work` (`ensure_saved` takes no counter), so
+the counter still reads its 0 entry value. `completed_selected` gains `ensures
+r.is_err() ⇒ matches!(r,Err(Format(_)))` (true because its only error comes from
+`finish_iteration`, whose errors are format faults); that lets `selected_logged`
+discharge the OOM-zero conjunct vacuously on the completed branch (where the work
+is non-zero but the result is never OOM). `next_logged` and the public `try_next`
+then export `matches!(r,Err(OutOfMemory(_))) ⇒ 0`. Public `try_next` signature
+unchanged; the new conjunct sits beside the existing `idle(last_work())`
+observation and the fused/end/single zero conjuncts, outside every wf_p predicate
+(`iterator_wf`/`strict_iterator_wf`/`FrameState::wf` reference none of
+`last_work`/`last_call_core`/`last_call_seg`).
+
+**Still NOT claimed — the T12 per-call numeric bound.** Of step 2's paths, the
+zero-cost returns are now all proved (fused / end / single-still, and OOM/SavedAt).
+The remaining paths all run the frame decoder and carry a non-zero counter:
+success (the real `C_CALL·(Δ_n + A_n + A_{n−1})` bound via `image_core_fits_ccall`'s
+972·A core and the selector `core_steps/seg_steps` spans) and format error.
+Honest scoping note for the next session: in this iterator the numeric `work`
+counter is advanced **only** inside `decode_frame_image → image::decode_image_work`;
+`dispose_and_save`, `ensure_saved`'s `Saved` fill and `normalize_reused` record
+only into the `activity` ghost trace, not `work`, so the per-call delta reduces to
+`image_bound`'s `C_IN·z + (C_OUT+100)·raw + C_INFL_FIXED + 128` core and
+`C_SEG·(seg_count+1)` segment deltas (or 0 on the frame-0 reuse path). Closing the
+success path therefore needs (a) a `Δ_n` spec and the cross-module relations
+`z = src.concat().len() ≤ Δ_n` and `seg_count() ≤ Δ_n/12` (L-SEG-PNG; the
+frame-span machinery in `frame_transport_model` has `frame_start`/`next_frame`/
+`cursor_monotone`/`selector_disjoint` but no `Δ_n`/`z`-span relation yet), (b)
+`A_n = w·h` with `raw ≤ 9·A_n` from `frame_work_budget::raw_le_9area`, and (c) the
+fcTL-33-byte absorption arithmetic for `C_INFL_FIXED + 128 + C_SEG`. That is the
+deep cross-module build the council flagged; deferred. Step 3 (P/G `try_new` charge
+and the σ_n sum wired to `gap_sum_bounded`) remains unstarted.
