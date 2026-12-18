@@ -2138,14 +2138,22 @@ stopped at the furthest GREEN checkpoint rather than risk a red tree on the deep
   OTHER per-pixel cost (selector, normalization, disposal) on the 972·A term, not
   on the already-rounded 1024·A, so the per-call total still fits `C_CALL·A`.
 - **σ_n summation core (step 3 math, outside wf_p).** `gap_sum(c,n)` sums the
-  per-call selector spans along a cursor sequence; `gap_sum_telescopes` proves
-  the sum telescopes to `c[n] − c[0]`; `gap_sum_bounded` proves it lies in
+  per-call advances of an abstract monotone cursor sequence `c`; `gap_sum_telescopes`
+  proves the sum telescopes to `c[n] − c[0]`; `gap_sum_bounded` proves it lies in
   `[0, limit]` when `c` is monotone nondecreasing and `c[n] ≤ limit`. This is the
   "summation by span disjointness, not a stored potential" the council required
   (round4-fable:29): the selector cursors are monotone (frame_transport_model::
   `cursor_monotone`) and bounded by `|b|`, so the input-span contribution to σ_n
   telescopes to `≤ |b|` with no running counter. Abstract over `c: Seq<nat>`;
   step 2 supplies the concrete cursors.
+  CORRECTION (Astra review of fc7119b): these cursor advances are NOT literally
+  T12's `Δ_n`. `Δ_n` (THEOREMS.md:68) is frame `n`'s fcTL-to-next-fcTL/IEND span,
+  and is 0 for an IDAT-based frame 0 and a static image; a selector cursor still
+  advances a positive amount across that boundary, and the cursor telescope has no
+  final IEND endpoint. `gap_sum` is correct and reusable as the input-span bound
+  (`≤ |b|`); step 3's composition must relate each cursor difference to its `Δ_n`
+  charge (repeating the boundary for zero-charge calls and supplying the IEND
+  endpoint), not assume cursor-span `== Δ_n`.
 - Also fixed the `raw_le_9area` doc comment ("pre-inflate" → "inflated,
   pre-unfilter scanline bytes"; they are decompressed scanline bytes, not the
   compressed input `z`). Comment only; no proof affected.
@@ -2175,9 +2183,17 @@ numeric bound for iterator calls is NOT claimed.**
   `last_call_core/last_call_seg: Ghost<nat>`), modelled on the existing
   `last_work` observation and — confirmed here — OUTSIDE `iterator_wf`/
   `strict_iterator_wf`/`FrameState::wf`. Add a `try_next` ensures bounding that
-  delta by `C_CALL·(Δ_n + A_n) + fixed` using `image_core_fits_ccall` for the
-  image core and the reader's `core_steps()`/`seg_steps()` (already instrumented)
-  for the selector span. Prove on every path (success/error/fused/OOM/SavedAt/
+  delta by the canonical T12 per-call form (THEOREMS.md:123)
+  `C_CALL·(Δ_n + A_n + A_{n−1} + N·[SavedAt_p(b) = Some(n)])` with `A_n = 0` for a
+  frame not reached and `A_{−1} = 0` (a fused call costs 0) — NO per-call additive
+  constant (the one-time `C_FIXED` is charged to `try_new`, not per call; a per-call
+  `+ fixed` is unsound because arbitrarily many fused calls could never sum to the
+  single `C_FIXED`), using `image_core_fits_ccall` (972·A core form) for the image
+  core and the reader's `core_steps()`/`seg_steps()` (already instrumented) for the
+  selector span. Per-term charging: frame `n`'s inflate → `Δ_n` (compressed bytes in
+  its span) and `A_n` (`R_n ≤ 9·A_n`); unfilter+convert → `A_n`; frame `n−1`'s
+  disposal+restore → `A_{n−1}`; the `Saved` zero-fill (`4·N` elements) → the `N`
+  term of the SavedAt call. Prove on every path (success/error/fused/OOM/SavedAt/
   disposal/save/normalization/allocation/constructor). This re-verifies the whole
   `png.rs` iterator and is the cross-module multi-session build the council
   flagged; it was not attempted here to keep the tree green. No owner STOP trigger
