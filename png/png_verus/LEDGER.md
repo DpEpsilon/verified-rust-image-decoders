@@ -2336,3 +2336,61 @@ frame-span machinery in `frame_transport_model` has `frame_start`/`next_frame`/
 fcTL-33-byte absorption arithmetic for `C_INFL_FIXED + 128 + C_SEG`. That is the
 deep cross-module build the council flagged; deferred. Step 3 (P/G `try_new` charge
 and the σ_n sum wired to `gap_sum_bounded`) remains unstarted.
+
+### T12 GATE 3 Phase E step-2 cross-module machinery (host run 918 / i686 run 919, both 7447/0, accepted=True)
+
+HEAD `b1108c3`. Built the cross-module machinery the previous entry flagged as the
+deferred gap (points (a) and (c)), all additive in the isolated sibling
+`src/frame_work_budget.rs` (nothing imports it; `frame_transport_model.rs`
+byte-identical; no other file touched). Both targets green, pins and solver
+limits unchanged, source/bindings unchanged across each run. Evidence
+`direct-gate3-phaseE-step2machinery-{host-0918,i686-0919}.json` sealed in
+`SHA256SUMS`. New lemmas:
+
+- `per_call_image_fits` — the per-call composition lemma. From one image decode's
+  `work::image_bound(before, after, z, raw(interlace,bits,w,h), segments, 128)`
+  (exactly what `image::decode_image_work` exports) plus the three span
+  hypotheses `z ≤ Δ`, `12·segments ≤ Δ`, `Δ ≥ 38`, it proves
+  `after.steps() ≤ before.steps() + C_CALL·(Δ + w·h)` — the canonical frozen
+  per-call budget with `A = w·h`. Pure Work algebra over `image_core_fits_ccall`
+  (972·A core) and `raw_le_9area`; all terms are constant·variable (linear once
+  `a = w·h` is abstracted). This is the lemma step 2's success-path ensures plugs
+  the reader facts into; `C_CALL = 1024` unchanged.
+- `fixed_absorbed` — point (c), the absorption arithmetic. Proves
+  `(C_CALL − C_IN − C_SEG)·38 ≥ C_INFL_FIXED + 128 + C_SEG` (concretely
+  `511·38 = 19418 ≥ 4225`): the per-call fixed work carries NO per-call additive
+  constant because the slack in Δ's coefficient covers it once Δ holds the
+  38-byte fcTL chunk. (The frozen THEOREMS.md:123 arithmetic cites 33 bytes of
+  signature+IHDR / a 38-byte fcTL chunk and 16000; 38 is the fcTL-chunk form for
+  a frame call and is the tighter, correct bound here.)
+- `reader_stop` / `reader_stop_bounds` / `reader_span` — point (a), the Δ_n span
+  spec over the model reader. `reader_stop(b, p, fdat)` is the position where the
+  frame data reader halts (first non-in-frame chunk: next fcTL, IEND, or framing
+  error); `reader_span` proves BOTH `reader_bytes(b,p,fdat).len() ≤ reader_stop − p`
+  and `12·reader_count(b,p,fdat) ≤ reader_stop − p` — the TIGHT frame-span bounds
+  (not the loose tail `|b| − p` of `model::reader_shape`), so adjacent frame spans
+  stay disjoint for the step-3 `Σ Δ_n ≤ |b|`. With `Δ_n = reader_stop − frame_start`
+  this supplies `z = concat().len() ≤ Δ_n` and `12·seg_count() ≤ Δ_n` for
+  `per_call_image_fits`.
+
+**NOT yet wired, NOT claimed.** The machinery is bankable but still disconnected
+from `try_next`: the iterator's `try_next` ensures carries only the zero-work
+conjuncts (Ok(None)/is_done/OOM) from the prior entries; the success and
+format-error paths do not yet carry the non-zero per-call bound. The remaining
+step-2 wiring is (i) forward `image_bound` from `decode_image_work` up the decode
+chain (`decode_frame_image → draw_selected → finish_job → finish_iteration →
+completed_selected → selected_logged → next_logged → try_next`, re-verifying the
+heavy spinoff_prover functions), (ii) connect `reader_stop(b, frame_start(frame_n))`
+to the iterator's frame via `frame_transport_model::next_frame`/`frame_start_offset`
+(the 38-byte fcTL gives `Δ_n ≥ 38`), and (iii) record `last_call_core/seg` and
+discharge `per_call_image_fits` on the success branch, the format-error path up to
+the fault point. Step 3 (P/G `try_new` charge; σ_n sum via `gap_sum_bounded` with
+the cursor-vs-Δ_n caveat) still unstarted. The T12 per-call numeric bound is NOT
+machine-checked for iterator calls — only this composition/span machinery is.
+Canvas work (disposal/restore/zero-fill) remains folded as slack: it is recorded
+only into the `activity` ghost trace, not the `work` counter, so the proved
+per-call delta is `image_bound`'s core+seg alone (the canonical `A_{n−1}` and `N`
+terms are not separately charged). Ghost fields `last_call_core`/`last_call_seg`
+stay outside every wf_p predicate. Zero proof holes, zero frozen-text edits, no
+constant change, no public `try_next` signature change, no second input pass, no
+new concrete Doc/Frames field.

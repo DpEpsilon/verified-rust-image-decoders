@@ -16,6 +16,8 @@
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use crate::layout_model as layout;
+#[cfg(verus_only)]
+use crate::model;
 
 verus! {
 
@@ -133,6 +135,161 @@ pub proof fn image_core_fits_ccall(
         requires r <= 9 * a;
     assert(972 * a <= 1024 * a) by (nonlinear_arith);
     // (C_OUT+100)*r == 108*r <= 972*a <= 1024*a == C_CALL*a, then linear chain.
+}
+
+/// The absorption arithmetic (THEOREMS.md:123). The per-call fixed work —
+/// `C_INFL_FIXED` (inflate setup) plus the `128` image setup plus one `C_SEG`
+/// from the inflate reader's `+1` segment advance — carries NO per-call
+/// additive constant in the canonical T12 form. It is covered by the slack in
+/// Δ's coefficient instead: every inflating frame call's charged span Δ
+/// contains at least a 38-byte fcTL chunk, and the Δ coefficient keeps
+/// `C_CALL − C_IN − C_SEG` steps of headroom per span byte, so
+/// `(C_CALL − C_IN − C_SEG)·38 ≥ C_INFL_FIXED + 128 + C_SEG` (concretely
+/// `511·38 = 19418 ≥ 4225`). A per-call `+ C_FIXED` would be unsound (fused
+/// calls could never sum to it); this shows none is needed.
+pub proof fn fixed_absorbed()
+    ensures
+        (crate::work::C_CALL - inflate_verus::limits::C_IN - inflate_verus::limits::C_SEG) * 38
+            >= inflate_verus::limits::C_INFL_FIXED + 128 + inflate_verus::limits::C_SEG,
+{
+    assert(crate::work::C_CALL == 1024) by (compute);
+    assert(inflate_verus::limits::C_IN == 512) by (compute);
+    assert(inflate_verus::limits::C_SEG == 1) by (compute);
+    assert(inflate_verus::limits::C_INFL_FIXED == 4096) by (compute);
+}
+
+/// The per-call composition lemma. Given one image decode's `work::image_bound`
+/// over `z` compressed input bytes in `segments` segments producing a `w×h`
+/// image (setup 128, as `image::decode_image_work` exports), and the two span
+/// relations the iterator supplies for frame n's reader — `z ≤ Δ` (the
+/// compressed bytes lie in the frame's fcTL span) and `12·segments ≤ Δ`
+/// (L-SEG-PNG: every chunk occupies ≥ 12 container bytes) with `Δ ≥ 38` (the
+/// span contains the 38-byte fcTL chunk) — the call's total work delta fits the
+/// canonical frozen per-call budget `C_CALL·(Δ + A)` with `A = w·h`. This is the
+/// cross-module machinery the Phase-E per-call postcondition plugs the reader
+/// facts into; it is pure Work algebra and imports nothing from the iterator.
+///
+/// Arithmetic (all terms are constant·variable, hence linear): the core delta
+/// is `≤ C_IN·z + 972·A + C_INFL_FIXED + 128 ≤ 512·Δ + 972·A + 4224`
+/// (`image_core_fits_ccall`, `z ≤ Δ`); the segment delta is
+/// `≤ C_SEG·(segments+1) = segments + 1 ≤ Δ + 1` (`segments ≤ 12·segments ≤ Δ`).
+/// Their sum is `≤ 512·Δ + 972·A + Δ + 4225`. Since `511·Δ ≥ 511·38 = 19418 ≥
+/// 4225`, the `Δ + 4225` fits a second `512·Δ`, and `972·A ≤ 1024·A`, giving
+/// `≤ 1024·Δ + 1024·A = C_CALL·(Δ + A)`.
+pub proof fn per_call_image_fits(
+    before: crate::work::Work,
+    after: crate::work::Work,
+    interlace: u8,
+    bits: nat,
+    w: nat,
+    h: nat,
+    z: nat,
+    segments: nat,
+    delta: nat,
+)
+    requires
+        interlace <= 1,
+        bits <= 64,
+        w >= 1,
+        h >= 1,
+        crate::work::image_bound(before, after, z,
+            layout::raw(interlace, bits, w, h), segments, 128),
+        z <= delta,
+        12 * segments <= delta,
+        delta >= 38,
+    ensures
+        after.steps() <= before.steps() + (crate::work::C_CALL as nat) * (delta + w * h),
+{
+    image_core_fits_ccall(before, after, interlace, bits, w, h, z, segments, 128);
+    assert(inflate_verus::limits::C_IN == 512) by (compute);
+    assert(inflate_verus::limits::C_SEG == 1) by (compute);
+    assert(inflate_verus::limits::C_INFL_FIXED == 4096) by (compute);
+    assert((crate::work::C_CALL as nat) == 1024) by (compute);
+    let a: nat = w * h;
+    let ca = after.core_steps@;
+    let sa = after.seg_steps@;
+    let cb = before.core_steps@;
+    let sb = before.seg_steps@;
+    // Extracted from image_core_fits_ccall's tight core form and the seg form.
+    assert(ca <= cb + 512 * z + 972 * a + 4096 + 128);
+    assert(sa <= sb + (segments + 1));
+    // segments <= 12*segments <= delta.
+    assert(segments <= delta) by (nonlinear_arith)
+        requires 12 * segments <= delta;
+    // 511*delta >= 511*38 = 19418 >= 4225, so delta + 4225 <= 512*delta.
+    assert(512 * delta >= delta + 4225) by (nonlinear_arith)
+        requires delta >= 38;
+    // 972*A <= 1024*A.
+    assert(1024 * a >= 972 * a) by (nonlinear_arith);
+    // 512*z <= 512*delta.
+    assert(512 * delta >= 512 * z) by (nonlinear_arith)
+        requires z <= delta;
+    // Linear close: ca+sa <= cb+sb + 512*z+972*a+4225 + segments
+    //   <= cb+sb + 512*delta + 972*a + 512*delta + 1024*a - 972*a  (regroup)
+    // i.e. <= cb+sb + 1024*delta + 1024*a.
+    assert(after.steps() == ca + sa);
+    assert(before.steps() == cb + sb);
+    assert(1024 * (delta + a) == 1024 * delta + 1024 * a) by (nonlinear_arith);
+    assert(ca + sa <= cb + sb + 1024 * delta + 1024 * a);
+    assert((crate::work::C_CALL as nat) * (delta + w * h) == 1024 * (delta + a)) by (nonlinear_arith)
+        requires (crate::work::C_CALL as nat) == 1024, a == w * h;
+}
+
+/// The position at which the frame data reader halts. It walks the in-frame
+/// chunks from `p` (IDAT for a still/default frame, fdAT for an animation frame)
+/// and stops at the first chunk that is not in-frame — the next fcTL, the IEND,
+/// or a framing error. This is frame n's span endpoint `stop_n`: both the
+/// reader's compressed input and its segment count lie inside `[p, stop_n)`.
+pub open spec fn reader_stop(b: Seq<u8>, p: nat, fdat: bool) -> nat
+    decreases b.len() - p,
+{
+    match model::reader_chunk(b, p, fdat) {
+        None => p,
+        Some(c) => {
+            proof { model::reader_chunk_bounds(b, p, fdat); }
+            reader_stop(b, c.next, fdat)
+        },
+    }
+}
+
+/// `reader_stop` lies in `[p, |b|]` for an in-bounds start.
+pub proof fn reader_stop_bounds(b: Seq<u8>, p: nat, fdat: bool)
+    requires p <= b.len(),
+    ensures p <= reader_stop(b, p, fdat) <= b.len(),
+    decreases b.len() - p,
+{
+    model::reader_chunk_bounds(b, p, fdat);
+    match model::reader_chunk(b, p, fdat) {
+        None => {},
+        Some(c) => { reader_stop_bounds(b, c.next, fdat); },
+    }
+}
+
+/// The tight Δ_n span relation. The reader's total compressed input
+/// (`reader_bytes`) and twelve times its segment count (`reader_count`, ≥ 12
+/// container bytes per chunk by L-SEG-PNG) both fit in the frame's OWN span
+/// `[p, reader_stop)` — not merely the tail `[p, |b|)` that `model::reader_shape`
+/// bounds them by. This tightness is what lets adjacent frame spans stay
+/// disjoint so `Σ_n Δ_n ≤ |b|` in the step-3 sum; it supplies `z ≤ Δ_n` and
+/// `12·seg_count ≤ Δ_n` with `Δ_n = reader_stop − p` for the per-call bound.
+pub proof fn reader_span(b: Seq<u8>, p: nat, fdat: bool)
+    requires p <= b.len(),
+    ensures
+        model::reader_bytes(b, p, fdat).len() <= reader_stop(b, p, fdat) - p,
+        12 * model::reader_count(b, p, fdat) <= reader_stop(b, p, fdat) - p,
+        p <= reader_stop(b, p, fdat) <= b.len(),
+    decreases b.len() - p,
+{
+    reader_stop_bounds(b, p, fdat);
+    model::reader_chunk_bounds(b, p, fdat);
+    match model::reader_chunk(b, p, fdat) {
+        None => {},
+        Some(c) => {
+            model::reader_chunk_bounds(b, p, fdat);
+            reader_stop_bounds(b, c.next, fdat);
+            reader_span(b, c.next, fdat);
+        },
+    }
 }
 
 // ----------------------------------------------------------------------------
