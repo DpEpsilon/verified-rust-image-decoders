@@ -2714,7 +2714,15 @@ fn decode_frame_image<S: inflate_verus::Segments>(
     requires doc.wf(b@),doc.ihdr.ct==3 ==> doc.plte.is_some(),doc.ihdr.wf(),1<=w<=doc.ihdr.w,1<=h<=doc.ihdr.h,
         old(src).wf(),old(src).pos()==0,old(sink).wf(w,h),
         crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),w as nat,h as nat)<=old(raw).len(),
-    ensures final(src).wf(),final(src).concat()==old(src).concat(),
+    ensures
+        // Phase E (T12): forward the per-image numeric work bound of the single
+        // `decode_image_work` call up the decode chain. This re-exports
+        // `work::image_bound` with setup 128 (the image reader's fixed cost),
+        // the first rung of the per-call C_CALL*(Delta_n+A_n) bound.
+        crate::work::image_bound(*old(work),*final(work),old(src).concat().len(),
+            crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),w as nat,h as nat),
+            old(src).seg_count(),128),
+        final(src).wf(),final(src).concat()==old(src).concat(),
         final(src).source_frame()==old(src).source_frame(),final(src).seg_count()==old(src).seg_count(),
         final(src).pos()<=final(src).concat().len(),final(raw).len()==old(raw).len(),
         final(sink).shape()==old(sink).shape(),final(sink).wf(w,h),final(sink).loan()==old(sink).loan(),

@@ -270,8 +270,12 @@ pub proof fn reader_stop_bounds(b: Seq<u8>, p: nat, fdat: bool)
 /// container bytes per chunk by L-SEG-PNG) both fit in the frame's OWN span
 /// `[p, reader_stop)` — not merely the tail `[p, |b|)` that `model::reader_shape`
 /// bounds them by. This tightness is what lets adjacent frame spans stay
-/// disjoint so `Σ_n Δ_n ≤ |b|` in the step-3 sum; it supplies `z ≤ Δ_n` and
-/// `12·seg_count ≤ Δ_n` with `Δ_n = reader_stop − p` for the per-call bound.
+/// disjoint so `Σ_n Δ_n ≤ |b|` in the step-3 sum. `reader_span` bounds the DATA
+/// span `reader_stop − p` (p = frame_start): it supplies `z ≤ reader_stop − p`
+/// and `12·seg_count ≤ reader_stop − p`. The CHARGED per-call span is the
+/// fcTL-anchored `Δ_n = reader_stop − control_offset = 38 + (reader_stop − p)`
+/// (p = control_offset + 38), which is ≥ 38 always and gives `z ≤ Δ_n`,
+/// `12·seg_count ≤ Δ_n` with the slack per_call_image_fits's `Δ ≥ 38` needs.
 pub proof fn reader_span(b: Seq<u8>, p: nat, fdat: bool)
     requires p <= b.len(),
     ensures

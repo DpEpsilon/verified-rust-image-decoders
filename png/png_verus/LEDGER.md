@@ -2405,3 +2405,61 @@ terms are not separately charged). Ghost fields `last_call_core`/`last_call_seg`
 stay outside every wf_p predicate. Zero proof holes, zero frozen-text edits, no
 constant change, no public `try_next` signature change, no second input pass, no
 new concrete Doc/Frames field.
+
+### T12 GATE 3 Phase E step-2 wiring rung 1 — `decode_frame_image` re-exports `work::image_bound` (host run 922 / i686 run 923, both 7447/0, accepted=True)
+
+First rung of the deferred step-2 wiring: the single `decode_image_work` call
+inside `decode_frame_image` (png.rs) now forwards its numeric work delta to
+`decode_frame_image`'s own postcondition, as the conjunct
+`work::image_bound(*old(work), *final(work), old(src).concat().len(),
+raw(interlace, bits, w, h), old(src).seg_count(), 128)`. The call site already
+threaded a fresh `work: &mut Work` and already called `decode_image_work` (prior
+plumbing commit); this adds the ensures that makes the delta visible to callers —
+the obligation three prior workers deferred. It follows directly from
+`decode_image_work`'s identical ensures (`old(src)` in `decode_frame_image` is the
+`old(src)` of the single inner call), so no new proof work beyond the re-export.
+
+Comment-only fix to frame_work_budget.rs:274 (module `frame_work_budget`, folded
+into this gate): the doc comment on `reader_span` now states that `reader_span`
+bounds the DATA span `reader_stop − p` (p = frame_start), while the CHARGED
+per-call span is the fcTL-anchored `Δ_n = reader_stop − control_offset = 38 +
+(reader_stop − p)`, which is ≥ 38 always. The lemma's statement and proof are
+unchanged; only the label was corrected.
+
+Confirmed in-proof: `work` advances only via `decode_image_work` (the sole `work`
+mutation on the chain; `normalize_reused`/dispose/restore/zero-fill take no `work`
+argument), so the per-call delta is `image_bound`'s core+seg alone. Canvas work
+(disposal/restore/zero-fill) stays folded as slack, recorded only into the
+`activity` ghost trace. Ghost fields `last_call_core`/`last_call_seg` remain
+outside every wf_p predicate. frame_transport_model.rs byte-identical. Zero proof
+holes, zero frozen-text edits, no constant change, no public `try_next` signature
+change, no second input pass, no new concrete Doc/Frames field, no rlimit/solver
+change.
+
+**NOT yet wired to `try_next`; the T12 per-call numeric bound is NOT
+machine-checked for iterator calls.** `image_bound` now reaches
+`decode_frame_image` but stops there. The remaining step-2 wiring:
+(i) forward the delta up `draw_selected → finish_job → finish_iteration →
+completed_selected → selected_logged → next_logged → try_next` (each a heavy
+spinoff_prover function). On the reuse branch (`job.reader.is_none()`, frame 0
+default) `work` is unchanged, so the numeric inequality
+`final(work).steps() ≤ old(work).steps() + C_CALL·(Δ_n + A_n)` holds trivially
+(RHS ≥ 0); on the decode branch it needs `per_call_image_fits`.
+(ii) discharge `per_call_image_fits` in `draw_selected` (the only scope where the
+frame reader `src` is live), with `Δ_n := reader_stop(b, frame_start, true) −
+control_offset`. The bridges this needs, none yet proved:
+`src.concat() == reader_bytes(b, frame_start, true)` and
+`src.seg_count() == reader_count(b, frame_start, true)` — provable from the reader
+module's `state_wf` (closed) given the reader is a true-fdat frame reader, so it
+needs a new exported reader lemma plus `fdat == true` carried (reader's
+`for_frame`→`new_fdat` sets it; `FrameJob::wf` does not yet record it);
+`frame_start == control_offset + 38` (`frame_transport_model::frame_start_offset`,
+needs `valid_site`, available via `source_wf`→`result`); then `reader_span` gives
+`z ≤ reader_stop − frame_start = Δ_n − 38 ≤ Δ_n` and
+`12·seg_count ≤ Δ_n − 38 ≤ Δ_n`, with `Δ_n ≥ 38`.
+(iii) record and relate at the success + format-error recording sites
+(`completed_selected`, the `Err(Format)` branch) so `last_call_core +
+last_call_seg = work.steps() ≤ C_CALL·(Δ_n + A_n)` lands in `next_logged`/
+`try_next`'s ensures beside the existing zero-work conjuncts.
+Step 3 (R3 P/G `try_new` charge; σ_n sum via `gap_sum_bounded` with the
+cursor-vs-Δ_n caveat) remains unstarted.
