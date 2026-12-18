@@ -62,8 +62,10 @@ pub proof fn scanlines_le_area(interlace: u8, w: nat, h: nat)
     }
 }
 
-/// R_n ≤ 9·A_n: the raw (pre-inflate) byte count of one image is at most nine
-/// times its pixel area. `raw ≤ 8·w·h + scanlines` (`raw_scanline_bound`) and
+/// R_n ≤ 9·A_n: the raw (inflated, pre-unfilter) scanline byte count of one
+/// image is at most nine times its pixel area — these are the decompressed
+/// filtered scanline bytes, not the compressed input `z`.
+/// `raw ≤ 8·w·h + scanlines` (`raw_scanline_bound`) and
 /// `scanlines ≤ w·h` give `raw ≤ 9·(w·h)`. This is the coefficient the Phase-E
 /// per-call bound needs so the `108·raw` term in `image_bound` stays under
 /// `C_CALL·A`.
@@ -105,6 +107,16 @@ pub proof fn image_core_fits_ccall(
         crate::work::image_bound(before, after, z,
             layout::raw(interlace, bits, w, h), segments, setup),
     ensures
+        // Tighter form (astra's slack guidance): the image core costs at most
+        // 972 steps/pixel, 52 below C_CALL=1024. Composition in steps 2/3 must
+        // stack any OTHER per-pixel cost (selector, normalization, disposal) on
+        // THIS 972·A term, not on the already-rounded 1024·A, so the per-call
+        // total still fits C_CALL·A.
+        after.core_steps@ <= before.core_steps@
+            + inflate_verus::limits::C_IN * z
+            + 972 * (w * h)
+            + inflate_verus::limits::C_INFL_FIXED + setup,
+        // Rounded form: fits the frozen C_CALL=1024 directly.
         after.core_steps@ <= before.core_steps@
             + inflate_verus::limits::C_IN * z
             + (crate::work::C_CALL as nat) * (w * h)
@@ -121,6 +133,56 @@ pub proof fn image_core_fits_ccall(
         requires r <= 9 * a;
     assert(972 * a <= 1024 * a) by (nonlinear_arith);
     // (C_OUT+100)*r == 108*r <= 972*a <= 1024*a == C_CALL*a, then linear chain.
+}
+
+// ----------------------------------------------------------------------------
+// σ_n summation core (step 3): summation OUTSIDE wf_p by span disjointness.
+//
+// astra/fable (round4): "summation is by span disjointness, not a stored
+// potential". The selector cursors are monotone nondecreasing along the call
+// sequence (`frame_transport_model::cursor_monotone`) and bounded by `|b|`, so
+// the per-call selector spans Δ_n = c[n+1] − c[n] are disjoint sub-intervals of
+// [c[0], c[N]) ⊆ [0, |b|]. Their sum therefore *telescopes* to c[N] − c[0] and
+// is bounded by |b| — no stored running counter is needed. These are abstract
+// pure-spec lemmas over a monotone cursor sequence `c`; step 2's per-call
+// postcondition supplies the concrete c[n] from the iterator, and this gives
+// the σ_n input-span sum outside any wf_p-carrying predicate.
+
+/// The summed per-call selector spans along a monotone cursor sequence.
+pub open spec fn gap_sum(c: Seq<nat>, n: nat) -> int
+    decreases n,
+{
+    if n == 0 { 0 } else { gap_sum(c, (n - 1) as nat) + (c[n as int] as int - c[(n - 1) as int] as int) }
+}
+
+/// Telescoping: the summed spans equal the net cursor advance c[n] − c[0].
+pub proof fn gap_sum_telescopes(c: Seq<nat>, n: nat)
+    requires
+        n < c.len(),
+        forall|i: int| 0 <= i < n ==> #[trigger] c[i] <= c[i + 1],
+    ensures gap_sum(c, n) == c[n as int] as int - c[0] as int,
+    decreases n,
+{
+    if n > 0 {
+        gap_sum_telescopes(c, (n - 1) as nat);
+    }
+}
+
+/// σ_n input-span bound: a monotone cursor sequence whose n-th cursor is at most
+/// `limit` (= |b| in the iterator) has summed selector spans in [0, limit]. No
+/// stored potential; the bound rides the telescope plus monotonicity.
+pub proof fn gap_sum_bounded(c: Seq<nat>, n: nat, limit: nat)
+    requires
+        n < c.len(),
+        forall|i: int| 0 <= i < n ==> #[trigger] c[i] <= c[i + 1],
+        c[n as int] <= limit,
+    ensures 0 <= gap_sum(c, n) <= limit as int,
+    decreases n,
+{
+    if n > 0 {
+        gap_sum_bounded(c, (n - 1) as nat, c[(n - 1) as int]);
+        gap_sum_telescopes(c, n);
+    }
 }
 
 } // verus!

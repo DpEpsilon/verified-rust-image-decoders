@@ -2119,3 +2119,74 @@ Steps 2–3 are the cross-module exec-threading build the council called multi-s
 they were not attempted in this run to keep the tree green and bankable, per the
 Phase-E spec's "STOP at the furthest GREEN checkpoint" instruction. No STOP-trigger
 owner decision was reached or needed for step 1.
+
+## T12 GATE 3 Phase E — step 1 follow-up: 972·A slack export + σ_n telescoping core (2026-12-18, runs 903/904; not committed)
+
+Built on committed e918a8c. Adds the two per-call ingredients steps 2–3 need,
+as additive pure-spec/proof lemmas in the same isolated sibling module
+`src/frame_work_budget.rs` (still nothing imports it; `png.rs`,
+`frame_transport_model.rs`, `work.rs` all byte-identical — confirmed by `git
+diff`). The per-call exec postcondition itself (step 2) and its composition
+(step 3) are NOT yet landed — see "What remains" below; this run deliberately
+stopped at the furthest GREEN checkpoint rather than risk a red tree on the deep
+`png.rs` iterator threading, per the Phase-E spec.
+
+- **Tighter 972·A export (astra's slack guidance).** `image_core_fits_ccall`
+  now also ensures the tighter `after.core_steps ≤ before.core_steps + C_IN·z +
+  972·(w·h) + C_INFL_FIXED + setup` (52 steps/pixel below `C_CALL=1024`),
+  alongside the rounded `C_CALL·(w·h)` form. Step 2/3 composition must stack any
+  OTHER per-pixel cost (selector, normalization, disposal) on the 972·A term, not
+  on the already-rounded 1024·A, so the per-call total still fits `C_CALL·A`.
+- **σ_n summation core (step 3 math, outside wf_p).** `gap_sum(c,n)` sums the
+  per-call selector spans along a cursor sequence; `gap_sum_telescopes` proves
+  the sum telescopes to `c[n] − c[0]`; `gap_sum_bounded` proves it lies in
+  `[0, limit]` when `c` is monotone nondecreasing and `c[n] ≤ limit`. This is the
+  "summation by span disjointness, not a stored potential" the council required
+  (round4-fable:29): the selector cursors are monotone (frame_transport_model::
+  `cursor_monotone`) and bounded by `|b|`, so the input-span contribution to σ_n
+  telescopes to `≤ |b|` with no running counter. Abstract over `c: Seq<nat>`;
+  step 2 supplies the concrete cursors.
+- Also fixed the `raw_le_9area` doc comment ("pre-inflate" → "inflated,
+  pre-unfilter scanline bytes"; they are decompressed scanline bytes, not the
+  compressed input `z`). Comment only; no proof affected.
+
+Gates (both `--num-threads 8`, 256 MiB stacks, default solver limits, no module
+filter): HOST run 903 = 7,436 verified / 0 errors / accepted=True; i686 run 904 =
+7,436 / 0 / accepted=True (`--expect-count 7436` matched). Identical cross-target;
+7,424 (Phase-D baseline) + 12 `frame_work_budget` obligations. Pins unchanged on
+both. Zero proof holes (no `assume`/`admit`/`external_body`/`assume_specification`);
+no frozen file touched; no `C_CALL`/`C_FIXED`/constant change; no `rlimit`/solver-
+option change on any existing proof; module isolation preserved. Evidence:
+`evidence/direct-gate3-phaseE-step3math-host-0903.json`,
+`evidence/direct-gate3-phaseE-step3math-i686-0904.json`, sealed into
+`evidence/SHA256SUMS`; RUNLOG rows 903/904 (900–902 = NO-CREDIT dev probes).
+No commit or push.
+
+**What remains — steps 2 and 3 are NOT yet machine-checked. The T12 per-call
+numeric bound for iterator calls is NOT claimed.**
+- **Step 2 (the per-call postcondition on `try_next`).** Design settled, build
+  not landed. Thread a FRESH `work::Work` through the iterator decode path:
+  `decode_frame_image` must call `decode_image_work` (not the counter-discarding
+  `decode_image`) and expose `work::image_bound`; thread the `&mut work::Work`
+  (or a `Ghost<work::Work>` return) up through `draw_selected`, `finish_job`,
+  `selected_logged`, `terminal_logged`, `next_logged`; in `try_next` create the
+  fresh `work::Work` locally (public exec signature unchanged) and record its
+  final core/seg delta into NEW parallel GHOST fields on `Frames` (e.g.
+  `last_call_core/last_call_seg: Ghost<nat>`), modelled on the existing
+  `last_work` observation and — confirmed here — OUTSIDE `iterator_wf`/
+  `strict_iterator_wf`/`FrameState::wf`. Add a `try_next` ensures bounding that
+  delta by `C_CALL·(Δ_n + A_n) + fixed` using `image_core_fits_ccall` for the
+  image core and the reader's `core_steps()`/`seg_steps()` (already instrumented)
+  for the selector span. Prove on every path (success/error/fused/OOM/SavedAt/
+  disposal/save/normalization/allocation/constructor). This re-verifies the whole
+  `png.rs` iterator and is the cross-module multi-session build the council
+  flagged; it was not attempted here to keep the tree green. No owner STOP trigger
+  was reached: the parallel ghost observation avoids both stored exec state inside
+  a wf_p predicate and a public `try_next` signature change.
+- **Step 3 (composition + σ_n sum).** With step 2 in place: the R3 P/G
+  constructor charge (P=[header_end,fcTL0), G=[idat_stop,fcTL1)) to
+  `steps(try_new)` with unchanged `C_CALL`/`C_FIXED`, and the σ_n sum over the
+  call sequence outside wf_p. The input-span half of that sum is now reduced to
+  `gap_sum_bounded` (telescoping of the monotone cursor); the per-frame pixel
+  half sums the 972·A terms. Both ingredients landed; wiring them to the
+  per-call postcondition is the remaining work.
