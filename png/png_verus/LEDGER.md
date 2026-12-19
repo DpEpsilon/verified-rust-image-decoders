@@ -2711,12 +2711,21 @@ commits, pushes, and spawns the review.
 
 ## M6 T12 GATE 3 Phase E — step 5: the two residual step-4 gaps closed (host run 943 / i686 run 944, both 7464/0, accepted=True)
 
+> **CORRECTION (2026-12-19, adversarial review, HIGH).** The "Gap (b), resolved"
+> claim in this entry is FALSE and has been retracted; see the correction entry at
+> the end of this file. `area_total(doc)` is NOT in general `≤ P`, so the step-5
+> capstone does NOT imply the frozen `C_WORK·(|b|+R+N+P)+C_FIXED` form. Gap (b) is
+> OPEN. The lemma's Verus ensures (stated with `area_total(doc)`) is sound and
+> unchanged; only the false prose claim was removed. The subsection below is kept
+> for the record with its error marked inline.
+
 Baseline `817508b`. Step 4 left the step-4 capstone `summed_work_bound_doc` with two
 open hypotheses: `call_steps` was taken abstractly (gap a), and `p` was an abstract
-upper bound on `Σ A_k` not yet tied to the frozen model `P` (gap b). Step 5 closes
-both via the preferred internal route (council Q-B: sum outside wf_p), with NO new
-iterator field and NO wf_p predicate touched. Five pure additions in the sibling
-module `frame_work_budget.rs` (nothing imports it — zero blast radius;
+upper bound on `Σ A_k` not yet tied to the frozen model `P` (gap b). Step 5
+discharges gap (a) via the preferred internal route (council Q-B: sum outside wf_p),
+with NO new iterator field and NO wf_p predicate touched; its attempt at gap (b) was
+unsound (see the CORRECTION above) and gap (b) remains OPEN. Five pure additions in
+the sibling module `frame_work_budget.rs` (nothing imports it — zero blast radius;
 `frame_transport_model.rs` byte-identical):
 
 - `seq_sum_monotone(s, n, mm)` — prefix sums over a nat sequence are monotone in the
@@ -2742,22 +2751,23 @@ try_new_steps + seq_sum(per_call_bound_seq(b, doc), n)
   hypothesis holds by reflexivity) and `p = area_total(doc)` (discharged by
   `area_prefix_le_total`).
 
-**Gap (b), resolved — `area_total(doc) ≤ P`, equality on the animated path.** The
-frozen `P = Σ_{MFr} A_k` sums `A_k = w_k·h_k` over the frames whose data `MFr`
-inflates (THEOREMS.md:28). In the model `count(doc) = if doc.actl.is_some()
-{doc.frames.len()} else {1}` (`iterator_data_model`), and for an animated stream every
-`k < count(doc) = |doc.frames|` is inflated through `frame_data → frame_stream`
-(`frame_transport_model`), so `area_total(doc)` sums over EXACTLY the inflated frames:
-`area_total(doc) = P`. For a non-animated stream `doc.frames` is empty — an fcTL chunk
-is only pushed to `doc.frames` on the `Name::Fctl` branch, which requires a preceding
-acTL (`document_model::own`), so `actl.is_none() ⇒ |doc.frames| = 0` — giving
-`area_total(doc) = 0`, while that stream's single default frame has `A_0 = N` carried
-by the constructor `nn = N` term, not by `P`. So `area_total(doc) ≤ P` ALWAYS. The
-step-5 capstone states the bound with `area_total(doc)`, which is at least as tight as
-the frozen `C_WORK·(|b|+R+N+P)+C_FIXED` and therefore implies it. No spec-level
-conflict: the worker brief's concern ("area_seq ≤ P may fail if not every doc.frame is
-inflated") does not arise, because the only non-inflated single frame lives in a stream
-whose `doc.frames` is empty, so it never enters `area_seq`.
+**Gap (b), ~~resolved~~ FALSE — RETRACTED 2026-12-19 (adversarial review).** The
+claim recorded here — "for an animated stream every `k < count(doc) = |doc.frames|`
+is inflated, so `area_total(doc) = P`, hence `area_total(doc) ≤ P` always" — is
+WRONG. Not every recorded frame is inflated. `MFr`'s `suffix`
+(`iterator_data_model` lines 26-38) recurses only on `Some(Ok(_))` and returns
+`End::Format` at the first frame whose data fails, so it inflates frames `0..f` and
+the failing frame `f`, then stops; `P = Σ_{k≤f} A_k`. The walk still records every
+later frame into `doc.frames` (a frame is pushed from its fcTL, before its data is
+read), so those frames are counted in `area_total` but not in `P`. Counterexample:
+an animated stream with a valid default IDAT and two structurally valid fdAT frames
+(good framing + CRCs) whose FIRST animation frame has invalid zlib data — the walk
+records both frames (`doc.frames.len() == 2`) and the constructor succeeds, but
+`suffix` returns `End::Format` on frame 0, so `P = A_0`, while `area_total =
+A_0 + A_1 > P`. So `area_total(doc) > P` is reachable, and the summed bound stated
+with `area_total` is WEAKER than — and does NOT imply — the frozen
+`C_WORK·(|b|+R+N+P)+C_FIXED`. `area_total ≤ P` was never a Verus obligation here,
+only this prose. Gap (b) is OPEN.
 
 **Gap (a), resolved — concrete `call_steps`, no stored total.** The council Q-B route:
 express `call_steps` as a function of the document and sum it OUTSIDE every wf_p
@@ -2771,18 +2781,20 @@ quantity. Summing the budget frame-function therefore bounds the run's total rec
 work termwise. No ghost call trace and no running numeric total were added, so nothing
 new enters `iterator_wf`/`strict_iterator_wf`/`FrameState::wf`.
 
-**Honest scope of what step 5 proves.** `summed_work_bound_frames` is the summed T12
-statement over the real completed walk with both hypotheses discharged internally: the
-sum of the per-call BUDGETS (each independently ≥ its call's actual work, by the public
-per-call theorem) plus the constructor charge fits the global
-`C_WORK·(|b|+R+N+area_total)+C_FIXED`, and `area_total ≤ P`. The connection from this to
-"Σ of the iterator's ACTUAL recorded works ≤ global" is termwise (per-call postcondition
-applied by whoever drives the iterator); step 5 deliberately does NOT form a single
-mechanized `Σ actual_work` object, because doing so would need either a stored numeric
-total (a HARD STOP trigger) or a ghost call-trace Seq, and the council Q-B ruling
-directs the summation to be of the doc-level frame-function instead. This is the route
-the brief named as preferred; no STOP trigger was crossed and no council question is
-surfaced.
+**Honest scope of what step 5 proves (as corrected 2026-12-19).**
+`summed_work_bound_frames` is the summed T12 BUDGET statement over the real completed
+walk: the sum of the per-call BUDGETS plus the constructor charge fits
+`C_WORK·(|b|+R+N+area_total)+C_FIXED`, with `area_total` the frame-area sum over ALL
+recorded `doc.frames`. It does NOT reach the frozen `P` form — `area_total ≤ P` is
+FALSE in general (see the retraction above), so gap (b) is OPEN. The per-call
+BUDGET's tie to actual recorded work is termwise and covers INDEXED frame calls only:
+the public `try_next` postcondition (png.rs:2047) is guarded by
+`frame_index().is_some()`, so a successful non-animated `Kind::Single` call is not
+covered — its `A_0 = N` charge rides the constructor `N` term, not a per-call budget
+entry. Step 5 forms no single mechanized `Σ actual_work` object (doing so would need
+a stored numeric total — a HARD STOP trigger — or a ghost call-trace Seq); the council
+Q-B ruling directs the summation to be of the doc-level frame-function instead. No
+STOP trigger was crossed.
 
 STOP-trigger guards, all respected: no stored numeric charge/total component in
 `FrameState::wf`/`iterator_wf`/`strict_iterator_wf` (png.rs/frame_state.rs untouched);
@@ -2798,3 +2810,70 @@ assume_specification in added lines. `frame_transport_model.rs` byte-identical; 
 rows 943/944 (CREDIT); NO-CREDIT probe 942 (`--verify-module frame_work_budget`, 39/0)
 precedes them. No commit — the coordinator re-verifies, commits, pushes, and spawns the
 review.
+
+## M6 T12 GATE 3 Phase E — step-5 fix: retract the false `area_total ≤ P` claim, gap (b) left OPEN (2026-12-19)
+
+Baseline `66982ec`. An adversarial review found a HIGH-severity overclaim in step 5:
+`summed_work_bound_frames` states the summed bound with `area_total(doc) = Σ over ALL
+doc.frames of w_k·h_k`, and the step-5 LEDGER/commit/source comments CLAIMED
+`area_total(doc) ≤ P` (frozen `P = Σ_{MFr} A_k`, THEOREMS.md:28) and therefore that the
+lemma implies the frozen `C_WORK·(|b|+R+N+P)+C_FIXED`. That claim is FALSE.
+
+Counterexample: an animated stream with a valid default IDAT and two structurally valid
+fdAT frames (good framing + CRCs) whose FIRST animation frame has invalid zlib data. The
+walk records both frames (`doc.frames.len() == 2`) and the constructor succeeds, but
+`iterator_data_model::suffix` (lines 26-38) recurses only on `Some(Ok(_))` and returns
+`End::Format` on frame 0, so `MFr` inflates only frame 0: `P = A_0 = 1`, while
+`area_total = A_0 + A_1 = 2`. So `area_total > P` is reachable; the bound stated with
+`area_total` is WEAKER than the frozen one and does NOT imply it. `area_total ≤ P` was
+never a Verus obligation, only prose. Gap (b) is NOT closed.
+
+This fix is the honest narrowing the review prescribed (honesty over closure): keep each
+lemma's true Verus ensures unchanged (the bound stated with `area_total(doc)` is sound),
+remove every false prose claim, and mark gap (b) OPEN. Source change is COMMENT-ONLY in
+`frame_work_budget.rs` — no signature, body, ensures, requires, constant, or proof-hole
+change — so verification is identical to run 943/944. Corrected:
+
+- `area_total` doc comment — stated that it is NOT in general `≤ P`, with the
+  counterexample and the reason (frames recorded after the first data error are in
+  `doc.frames` but not inflated by `MFr`).
+- `area_prefix_le_total`, `per_call_bound_seq`, `summed_work_bound_frames`,
+  `summed_work_bound`, `summed_work_bound_doc` doc comments and the step-3/step-5 header
+  blocks — removed "implies the frozen P", "a fortiori", "actual iterator run", "actual
+  finite call sequence", "`area_total(doc) = P` exactly"; restated each as a BUDGET sum
+  over a document prefix, with gap (b) flagged OPEN at every site.
+- MEDIUM wording fix: the termwise tie from `per_call_bound` to actual recorded work is
+  now stated to hold only for INDEXED frame calls — png.rs:2047's postcondition is
+  guarded by `old(self).frame_index().is_some()`, and a successful non-animated
+  `Kind::Single` call has `index() == None` (frame_state.rs:106-107) with no zero-charge
+  clause (png.rs:2038-2040 cover only `Ok(None)`/OOM/done), so its `A_0 = N` charge rides
+  the still/constructor `nn = N` term, handled separately, not a per-call budget entry.
+- LEDGER step-5 entry — the "Gap (b), resolved" subsection retracted inline with a
+  CORRECTION banner; the "Honest scope" paragraph corrected.
+
+**What remains OPEN (gap b).** Tying the area sum to the frozen `P` needs reachability
+facts that `summed_work_bound_frames` does not take: it has only `transport::result(b,
+doc, root)` — no `Policy`, no data-success model, and no Verus definition of `P` exists
+anywhere in the crate. Closing it requires (1) threading a `Policy` and
+`iterator_data_model`'s `suffix`/`reached`/`End` into the lemma, (2) defining `P` in
+Verus as `seq_sum(area_seq(doc), reached)` where `reached` is `MFr`'s inflated-frame
+count (the failing frame included), and (3) a `suffix`-mirroring induction proving that
+sum equals `P`, with the frames past `reached` contributing `A_n = 0` (THEOREMS.md:123)
+and fused calls costing 0 so they drop from both sides. This was judged too large and
+too risky to land one-shot on a frozen target this session.
+
+STOP-trigger guards, all respected: no stored numeric charge/total in
+`FrameState::wf`/`iterator_wf`/`strict_iterator_wf` (png.rs/frame_state.rs untouched);
+C_CALL/C_WORK/C_FIXED read only; public `try_next` EXEC signature unchanged; no second
+input pass; no new concrete Doc/Frames field; no frozen-text edit (THEOREMS read only);
+no rlimit/solver/vstd/RUST_MIN_STACK change. No proof holes. `frame_transport_model.rs`
+byte-identical; only `frame_work_budget.rs` (comments) and this LEDGER changed. The
+`frame_work_budget.rs` diff is comment-only — every changed line is a `//`/`///`
+comment, the proof content byte-identical — so verification is unchanged from 943/944.
+
+Full host run **946** (7464 verified, 0 errors, accepted=True, 1119.50s) then i686 run
+**947** (7464 verified, 0 errors, accepted=True, 1114.08s), both `--stack-mib 256
+--num-threads 8 --timeout-seconds 1500`. NO-CREDIT probe 945 (`--verify-module
+frame_work_budget`, 39/0) precedes them. Evidence
+`direct-gate3-phaseE-step5fix-{host-0946,i686-0947}.json` sealed in `SHA256SUMS`. No
+commit — the coordinator re-verifies, commits, pushes, and re-reviews.

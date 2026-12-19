@@ -400,7 +400,9 @@ pub proof fn gap_sum_bounded(c: Seq<nat>, n: nat, limit: nat)
 //     (`per_call_bound`), supplied here as the abstract hypothesis
 //       call_steps[k] ≤ C_CALL·(delta[k] + area[k]);
 //   • Σ_n Δ_n ≤ |b| by SPAN DISJOINTNESS (`delta_sum_disjoint_bounded`);
-//   • Σ_n A_n ≤ P by the definition of P;
+//   • Σ_n A_n ≤ P, holding when the sum runs over MFr's inflated frames (the
+//     definition of P); the step-5 instantiation sums over ALL recorded frames
+//     instead, which can exceed P — gap (b), OPEN (see step 5);
 //   • the constructor charge steps(try_new) ≤ C_CALL·(|b| + R + N) + C_FIXED.
 // C_WORK = 2·C_CALL absorbs the sum: C_CALL·(|b|+R+N) + C_CALL·(|b|+P) =
 // C_CALL·(2|b|+R+N+P) ≤ 2·C_CALL·(|b|+R+N+P).
@@ -411,10 +413,11 @@ pub proof fn gap_sum_bounded(c: Seq<nat>, n: nat, limit: nat)
 // disposal/normalization work is recorded only into the `activity` ghost trace,
 // never into the `work` counter. With the full canonical per-call bound each A_k
 // would appear at most twice (A_n in call n, A_{n−1} in call n+1), giving Σ ≤ 2P;
-// the landed bound charges each A_k exactly once, so Σ area[k] ≤ P. Either way
-// C_WORK = 2·C_CALL closes the sum. These lemmas take `area` abstractly, so they
-// cover whichever instrumentation supplies the per-call bound; the hypothesis
-// `Σ area ≤ p` must be discharged with `p = P` (resp. `2P`) accordingly.
+// the landed bound charges each A_k exactly once, so over the INFLATED prefix
+// `Σ area[k] ≤ P` (that restriction is gap (b), OPEN — see step 5; the sum over ALL
+// recorded frames can exceed P). Either way C_WORK = 2·C_CALL closes the sum. These
+// lemmas take `area` abstractly, so they cover whichever instrumentation supplies
+// the per-call bound; the hypothesis `Σ area ≤ p` is discharged abstractly here.
 
 /// Prefix sum of the first `n` entries of a nat sequence.
 pub open spec fn seq_sum(s: Seq<nat>, n: nat) -> nat
@@ -506,8 +509,9 @@ pub proof fn delta_sum_disjoint_bounded(
 /// recorded work (last_call_core + last_call_seg, the whole advance of its fresh
 /// per-call counter); `delta[k] = Δ_k`, `area[k] = A_k`. Given the step-2 per-call
 /// postcondition as the pointwise bound, the σ_n span bound `Σ delta ≤ bl` (= |b|,
-/// from `delta_sum_disjoint_bounded`), the area sum `Σ area ≤ p` (= P,
-/// THEOREMS.md:28) and the constructor charge, the total fits
+/// from `delta_sum_disjoint_bounded`), the area sum `Σ area ≤ p` (abstract here; `p`
+/// is the frozen `P` of THEOREMS.md:28 only when the sum runs over MFr's inflated
+/// frames — gap (b), OPEN) and the constructor charge, the total fits
 /// `C_WORK·(bl + r + nn + p) + C_FIXED` with C_WORK = 2·C_CALL.
 pub proof fn summed_work_bound(
     call_steps: Seq<nat>, delta: Seq<nat>, area: Seq<nat>, n: nat,
@@ -679,8 +683,9 @@ pub proof fn delta_sum_le_input(b: Seq<u8>, doc: m::Doc, root: nat, n: nat)
 /// and feeds `summed_work_bound`, yielding
 ///     try_new_steps + Σ_{k<n} call_steps[k]
 ///         ≤ C_WORK·(|b| + R + N + P) + C_FIXED
-/// with `P` any upper bound on `Σ_{k<n} A_k` (= the frame-area sum, THEOREMS.md:28)
-/// and the constructor charge `try_new_steps ≤ C_CALL·(|b|+R+N)+C_FIXED`.
+/// with `P` any upper bound on `Σ_{k<n} A_k` (the frozen `P`, THEOREMS.md:28, is
+/// such a bound only when the sum is restricted to `MFr`'s inflated frames — gap
+/// (b), OPEN) and the constructor charge `try_new_steps ≤ C_CALL·(|b|+R+N)+C_FIXED`.
 ///
 /// GAP (honest): this consumes `call_steps` abstractly with the per-call bound as
 /// hypothesis, so it bounds whatever actual per-call works a caller supplies; it
@@ -721,31 +726,41 @@ pub proof fn summed_work_bound_doc(
 }
 
 // ----------------------------------------------------------------------------
-// Step 5: close the two residual gaps of step 4, both via the preferred internal
-// route (council Q-B: sum outside wf_p), both in this zero-blast-radius sibling
-// module. No new iterator field, no wf_p predicate touched, no frozen constant
-// changed — see the LEDGER step-5 entry for the full trigger-risk accounting.
+// Step 5: discharge step 4's abstract hypotheses internally where it can be done
+// SOUNDLY, via the preferred route (council Q-B: sum outside wf_p), in this
+// zero-blast-radius sibling module. No new iterator field, no wf_p predicate
+// touched, no frozen constant changed — see the LEDGER step-5 entry.
 //
-//   Gap (b): tie the capstone's abstract area upper bound `p` to the frozen model
-//     P = Σ_{MFr} A_k (THEOREMS.md:28). `area_total(doc)` is the frame-area sum
-//     over ALL `doc.frames`; the prefix bound `seq_sum(area_seq(doc), n) ≤
-//     area_total(doc)` is prefix-sum monotonicity. For an animated stream
-//     (`doc.actl.is_some()`) `count(doc) = doc.frames.len()` and every frame is
-//     inflated by `frame_data`, so `area_total(doc) = P` exactly; for a
-//     non-animated stream `doc.frames` is empty (an fcTL requires a preceding
-//     acTL), so `area_total(doc) = 0` and the single frame's `A_0 = N` rides the
-//     constructor `N` term, not `P`. Hence `area_total(doc) ≤ P` always, so the
-//     summed bound proved with `p = area_total(doc)` is at least as tight as — and
-//     therefore implies — the frozen `C_WORK·(|b|+R+N+P)+C_FIXED`.
+//   Gap (b) is OPEN. The step-5 capstone states the summed bound with
+//     `area_total(doc)`, the frame-area sum over ALL `doc.frames`. This is NOT the
+//     frozen `P = Σ_{MFr} A_k` (THEOREMS.md:28) and is not in general `≤ P`: `P`
+//     sums only over the frames whose data `MFr` inflates. `MFr`'s `suffix`
+//     recursion (`iterator_data_model`, lines 26-38) recurses only on `Some(Ok(_))`
+//     and stops at the first frame whose data fails, so for an animated stream with
+//     a mid-stream frame-data error the frames recorded after the failure are in
+//     `doc.frames` (and in `area_total`) but not in `P`, giving `area_total > P`
+//     (counterexample in `area_total`). Note the earlier claim that an animated
+//     stream inflates EVERY `k < count(doc) = |doc.frames|` was the false step: a
+//     constructor can succeed with a frame recorded whose data later fails to
+//     inflate. Tying the area sum to `P` needs the reachability facts — a `Policy`,
+//     and `iterator_data_model`'s `suffix`/`reached`/`End` — that this structural
+//     lemma, which takes only `transport::result`, does not have. Closing it means
+//     restricting the area sum to the inflated prefix `[0, reached)` (where
+//     `reached` is `MFr`'s inflated-frame count, the failing frame included) and
+//     proving `seq_sum(area_seq(doc), reached) == P`; the frames past `reached` have
+//     `A_n = 0` (THEOREMS.md:123) and their fused calls cost 0, so they drop from
+//     both sides. Not done this session — see the LEDGER step-5 entry.
 //
-//   Gap (a): make `call_steps` concrete from the real run WITHOUT a stored total.
-//     `per_call_bound_seq(b, doc)` is the per-call budget frame-function
-//     `k ↦ per_call_bound(b, doc.frames[k])`. Summing it discharges the capstone's
-//     per-call hypothesis by reflexivity; each actual call's recorded work is tied
-//     to its budget termwise by step-2's public `try_next` postcondition
-//     (`last_call_core()+last_call_seg() ≤ pending_call_bound() = per_call_bound(b,
-//     frame_ranges@[k])`, and `frame_ranges@ = doc.view().frames`). No ghost call
-//     trace is introduced, so no numeric total enters any wf_p predicate.
+//   Gap (a): make `call_steps` concrete as a pure function of the document WITHOUT a
+//     stored total. `per_call_bound_seq(b, doc)` is the per-call BUDGET frame-
+//     function `k ↦ per_call_bound(b, doc.frames[k])`. Summing it discharges the
+//     capstone's per-call hypothesis by reflexivity. The tie to an actual run's
+//     recorded work is termwise and covers INDEXED frame calls only: step-2's public
+//     `try_next` postcondition (png.rs:2047,
+//     `last_call_core()+last_call_seg() ≤ pending_call_bound()`) is guarded by
+//     `frame_index().is_some()`, so a successful non-animated `Kind::Single` call is
+//     not covered here — its `A_0 = N` charge rides the constructor `N` term. No
+//     ghost call trace is introduced, so no numeric total enters any wf_p predicate.
 
 /// Prefix sums over a nat sequence are monotone in the prefix length: every entry
 /// is a `nat` (≥ 0), so extending the prefix can only add non-negative terms.
@@ -761,19 +776,31 @@ pub proof fn seq_sum_monotone(s: Seq<nat>, n: nat, mm: nat)
     }
 }
 
-/// The frame-area sum over ALL of `doc.frames`: `Σ_{k<|doc.frames|} w_k·h_k`. For
-/// an animated stream this is exactly the frozen `P = Σ_{MFr} A_k` (every frame is
-/// inflated); for a non-animated stream `doc.frames` is empty, so this is 0 and the
-/// single frame's `A_0 = N` is carried by the constructor `N` term. Either way it
-/// is ≤ the frozen `P`, so a summed bound stated with it implies the frozen one.
+/// The frame-area sum over ALL of `doc.frames`: `Σ_{k<|doc.frames|} w_k·h_k`.
+///
+/// This is NOT in general `≤` the frozen `P = Σ_{MFr} A_k` (THEOREMS.md:28), which
+/// sums `A_k` only over the frames whose data `MFr` actually inflates. `MFr`'s
+/// `suffix` recursion (`iterator_data_model`) recurses only on `Some(Ok(_))` and
+/// stops at the first frame whose data fails: it inflates frames `0..f` and the
+/// failing frame `f` (its inflation is attempted), then stops, so `P = Σ_{k≤f} A_k`.
+/// Every frame recorded after `f` is still in `doc.frames` — the walk records a
+/// frame from its fcTL before its data is read — so it is counted here but not in
+/// `P`. Counterexample: an animated stream with a valid default IDAT and two
+/// structurally valid fdAT frames whose frame 0 has invalid zlib data has
+/// `doc.frames.len() == 2` and `area_total = A_0 + A_1`, while `MFr` inflates only
+/// frame 0, so `P = A_0`: `area_total > P`. Tying this sum to `P` therefore needs
+/// the reachability facts (a `Policy`, and `iterator_data_model`'s
+/// `suffix`/`reached`/`End`) that this structural lemma does not take. GAP (b) is
+/// OPEN; see the step-5 header comment and the LEDGER step-5 entry.
 pub open spec fn area_total(doc: m::Doc) -> nat {
     seq_sum(area_seq(doc), doc.frames.len())
 }
 
-/// Gap (b): the area prefix of the first `n` visited frames never exceeds the full
-/// frame-area sum. Direct prefix-sum monotonicity; this is the fact that lets the
-/// step-4 capstone take `p = area_total(doc)` (the model P) rather than an abstract
-/// hypothesis `Σ area ≤ p`.
+/// The area prefix of the first `n` recorded frames never exceeds the full
+/// frame-area sum. Direct prefix-sum monotonicity. This lets `summed_work_bound_doc`
+/// be instantiated with `p = area_total(doc)`, giving the summed bound stated with
+/// `area_total` — NOT with the frozen `P`, which `area_total` over-counts whenever a
+/// recorded frame's data fails to inflate (see `area_total`). Gap (b) is OPEN.
 pub proof fn area_prefix_le_total(doc: m::Doc, n: nat)
     requires n <= doc.frames.len(),
     ensures seq_sum(area_seq(doc), n) <= area_total(doc),
@@ -781,33 +808,46 @@ pub proof fn area_prefix_le_total(doc: m::Doc, n: nat)
     seq_sum_monotone(area_seq(doc), n, doc.frames.len());
 }
 
-/// Gap (a): the concrete per-call work sequence of an actual iterator run, as a
-/// pure function of the document — `call_steps[k] = per_call_bound(b, doc.frames[k])
-/// = C_CALL·(Δ_k + A_k)`. This is the frame-function the council Q-B ruling blesses
-/// summing OUTSIDE every wf_p predicate: each actual call's recorded work
-/// (`last_call_core()+last_call_seg()`) is bounded by this value by step-2's public
-/// `try_next` postcondition, so the summed bound over this sequence bounds the run's
-/// total recorded work termwise, with no stored running total anywhere.
+/// The per-call BUDGET frame-function over a document prefix — NOT a trace of an
+/// actual run: `call_steps[k] = per_call_bound(b, doc.frames[k]) = C_CALL·(Δ_k +
+/// A_k)`, a budget sum over `doc.frames` taken OUTSIDE every wf_p predicate
+/// (council Q-B).
+///
+/// The tie from this budget to actual recorded work is termwise and holds only for
+/// INDEXED frame calls: `try_next`'s public postcondition (png.rs:2047)
+/// `last_call_core()+last_call_seg() ≤ pending_call_bound()` is guarded by
+/// `old(self).frame_index().is_some()`. A successful non-animated `Kind::Single`
+/// call has `index() == None` (frame_state.rs:106-107), so it is tied to no entry
+/// here, and the other public clauses (png.rs:2038-2040) give it no zero-charge
+/// guarantee either; its `A_0 = N` charge rides the still/constructor `nn = N` term,
+/// handled separately, not a per-call budget entry. So summing this sequence bounds
+/// the recorded work of the indexed animation calls, not a mechanized full run.
 pub open spec fn per_call_bound_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
     Seq::new(doc.frames.len(), |k: int| per_call_bound(b, doc.frames[k]))
 }
 
-/// Step-5 capstone: the T12 SUMMED work bound over the iterator's actual finite
-/// call sequence, with BOTH residual step-4 gaps discharged. Given only the
-/// `frame_transport_model` ordering invariant `result(b, doc, root)`, the number of
-/// calls `n ≤ |doc.frames|`, and the constructor charge, it proves
+/// Step-5 capstone: the T12 SUMMED BUDGET bound over a document prefix. Given the
+/// `frame_transport_model` ordering invariant `result(b, doc, root)`, a prefix
+/// length `n ≤ |doc.frames|`, and the constructor charge, it proves
 ///
 ///     try_new_steps + Σ_{k<n} per_call_bound(b, doc.frames[k])
 ///         ≤ C_WORK·(|b| + R + N + area_total(doc)) + C_FIXED
 ///
-/// with `area_total(doc) ≤ P` (= the frozen `Σ_{MFr} A_k`), so the frozen
-/// `C_WORK·(|b|+R+N+P)+C_FIXED` follows a fortiori. The per-call summand is the
-/// EXACT bound step-2 landed on public `try_next`
-/// (`last_call_core()+last_call_seg() ≤ pending_call_bound()`), so Σ of the actual
-/// recorded per-call works is ≤ this Σ of budgets termwise. Gap (b) is discharged
-/// by `area_prefix_le_total`; gap (a) by instantiating `call_steps` with the
-/// budget frame-function `per_call_bound_seq`, whose per-call hypothesis holds by
-/// reflexivity. No abstract hypothesis remains.
+/// This is the bound stated with `area_total(doc)`, the frame-area sum over ALL
+/// `doc.frames`. It does NOT claim `area_total(doc) ≤ P` and does NOT imply the
+/// frozen `C_WORK·(|b|+R+N+P)+C_FIXED`: `area_total` over-counts `P` whenever a
+/// recorded frame's data fails to inflate (see `area_total` for the counterexample).
+/// GAP (b) is OPEN — tying the area sum to the frozen `P` needs the reachability
+/// facts (`Policy`, `iterator_data_model::suffix`/`reached`) that this structural
+/// lemma, taking only `transport::result`, does not have.
+///
+/// The per-call summand `per_call_bound(b, doc.frames[k])` is the budget step-2
+/// landed on public `try_next` (png.rs:2047), whose termwise tie to actual recorded
+/// work holds only for INDEXED frame calls (`frame_index().is_some()`); see
+/// `per_call_bound_seq`. So this bounds the summed budget of the indexed animation
+/// calls, not a mechanized Σ over an actual full run. `call_steps` is instantiated
+/// with `per_call_bound_seq` (per-call hypothesis by reflexivity) and `p =
+/// area_total(doc)` (via `area_prefix_le_total`).
 pub proof fn summed_work_bound_frames(
     b: Seq<u8>, doc: m::Doc, root: nat, n: nat, r: nat, nn: nat, try_new_steps: nat,
 )
