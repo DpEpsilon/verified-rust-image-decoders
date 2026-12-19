@@ -381,4 +381,163 @@ pub proof fn gap_sum_bounded(c: Seq<nat>, n: nat, limit: nat)
     }
 }
 
+// ----------------------------------------------------------------------------
+// Step 3 capstone: the T12 SUMMED work bound, by induction OVER THE CALL
+// SEQUENCE, entirely outside the wf_p predicates (council Q-B ruling). These are
+// pure spec/proof functions over abstract nat sequences; nothing in the crate
+// imports this module, so adding them cannot perturb any existing proof's
+// triggers or resource budget.
+//
+// The summed statement (THEOREMS.md:123):
+//     steps(try_new) + Σ_n steps(call n) ≤ C_WORK·(|b| + R + N + P) + C_FIXED
+// with C_WORK = 2·C_CALL = 2048 and C_FIXED = 64·C_CALL = 65536. Per THEOREMS.md:28
+// `P` is the SUM of A_k over the frames whose data MFr inflates — the frame-area
+// sum, NOT a byte span. The capstone composes four inputs:
+//   • the per-call postcondition step 2 landed on `try_next`:
+//       last_call_core + last_call_seg ≤ pending_call_bound = C_CALL·(Δ_n + A_n)
+//     (`per_call_bound`), supplied here as the abstract hypothesis
+//       call_steps[k] ≤ C_CALL·(delta[k] + area[k]);
+//   • Σ_n Δ_n ≤ |b| by SPAN DISJOINTNESS (`delta_sum_disjoint_bounded`);
+//   • Σ_n A_n ≤ P by the definition of P;
+//   • the constructor charge steps(try_new) ≤ C_CALL·(|b| + R + N) + C_FIXED.
+// C_WORK = 2·C_CALL absorbs the sum: C_CALL·(|b|+R+N) + C_CALL·(|b|+P) =
+// C_CALL·(2|b|+R+N+P) ≤ 2·C_CALL·(|b|+R+N+P).
+//
+// CAVEAT (carried from step 2 and the frozen caveats): the LANDED per-call bound
+// is C_CALL·(Δ_n + A_n) only. The canonical A_{n−1} (prior-frame disposal/
+// restore) and N·[SavedAt=n] (Saved zero-fill) terms are SLACK — canvas/
+// disposal/normalization work is recorded only into the `activity` ghost trace,
+// never into the `work` counter. With the full canonical per-call bound each A_k
+// would appear at most twice (A_n in call n, A_{n−1} in call n+1), giving Σ ≤ 2P;
+// the landed bound charges each A_k exactly once, so Σ area[k] ≤ P. Either way
+// C_WORK = 2·C_CALL closes the sum. These lemmas take `area` abstractly, so they
+// cover whichever instrumentation supplies the per-call bound; the hypothesis
+// `Σ area ≤ p` must be discharged with `p = P` (resp. `2P`) accordingly.
+
+/// Prefix sum of the first `n` entries of a nat sequence.
+pub open spec fn seq_sum(s: Seq<nat>, n: nat) -> nat
+    decreases n,
+{
+    if n == 0 { 0 } else { seq_sum(s, (n - 1) as nat) + s[(n - 1) as int] }
+}
+
+/// Σ_{k<n} call_steps[k] ≤ C_CALL·(Σ_{k<n} delta[k] + Σ_{k<n} area[k]), given the
+/// step-2 per-call postcondition shape call_steps[k] ≤ C_CALL·(delta[k]+area[k])
+/// for every k < n. Straight induction: the prefix sum of a pointwise-bounded
+/// sequence is bounded by the prefix sum of the bounds, and C_CALL distributes.
+pub proof fn call_steps_sum_bounded(
+    call_steps: Seq<nat>, delta: Seq<nat>, area: Seq<nat>, n: nat,
+)
+    requires
+        n <= call_steps.len(),
+        n <= delta.len(),
+        n <= area.len(),
+        forall|k: int| 0 <= k < n ==>
+            (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k]),
+    ensures
+        seq_sum(call_steps, n)
+            <= (crate::work::C_CALL as nat) * (seq_sum(delta, n) + seq_sum(area, n)),
+    decreases n,
+{
+    if n > 0 {
+        let m = (n - 1) as nat;
+        call_steps_sum_bounded(call_steps, delta, area, m);
+        let c = crate::work::C_CALL as nat;
+        assert(seq_sum(call_steps, n) == seq_sum(call_steps, m) + call_steps[m as int]);
+        assert(seq_sum(delta, n) == seq_sum(delta, m) + delta[m as int]);
+        assert(seq_sum(area, n) == seq_sum(area, m) + area[m as int]);
+        // per-call hypothesis at k = m
+        assert(call_steps[m as int] <= c * (delta[m as int] + area[m as int]));
+        // C_CALL distributes over the split prefix sums.
+        assert(c * (seq_sum(delta, m) + seq_sum(area, m)) + c * (delta[m as int] + area[m as int])
+            == c * (seq_sum(delta, n) + seq_sum(area, n))) by (nonlinear_arith)
+            requires
+                seq_sum(delta, n) == seq_sum(delta, m) + delta[m as int],
+                seq_sum(area, n) == seq_sum(area, m) + area[m as int];
+    }
+}
+
+/// σ_n input-span bound by SPAN DISJOINTNESS. Frame n's charged span is
+/// [ctrl[n], stop[n]) with Δ_n = delta[n] = stop[n] − ctrl[n] (stated additively
+/// as ctrl[k]+delta[k] == stop[k] to avoid truncated nat subtraction). Adjacent
+/// spans are ordered and disjoint (stop[k] ≤ ctrl[k+1]: frame k's data ends at or
+/// before frame k+1's fcTL). The inter-frame gaps ctrl[k+1] − stop[k] ≥ 0 drop
+/// out of the sum, so Σ_{k<n} delta[k] + ctrl[0] ≤ stop[n−1], the final endpoint
+/// (IEND). With stop[n−1] ≤ limit (= |b|) this gives Σ delta ≤ limit. A
+/// zero-charge call simply repeats the boundary (ctrl[k] = stop[k], delta[k] = 0);
+/// this is why cursor advances are NOT equated with Δ_n — the relation is carried
+/// through ctrl/stop, not a monotone-cursor telescope.
+pub proof fn delta_sum_disjoint_bounded(
+    ctrl: Seq<nat>, stop: Seq<nat>, delta: Seq<nat>, n: nat, limit: nat,
+)
+    requires
+        n <= ctrl.len(),
+        n <= stop.len(),
+        n <= delta.len(),
+        forall|k: int| 0 <= k < n ==> #[trigger] ctrl[k] + delta[k] == stop[k],
+        forall|k: int| 0 <= k + 1 < n ==> #[trigger] stop[k] <= ctrl[k + 1],
+        n > 0 ==> stop[(n - 1) as int] <= limit,
+    ensures
+        n > 0 ==> seq_sum(delta, n) + ctrl[0] <= stop[(n - 1) as int],
+        seq_sum(delta, n) <= limit,
+    decreases n,
+{
+    if n > 0 {
+        let m = (n - 1) as nat;
+        assert(seq_sum(delta, n) == seq_sum(delta, m) + delta[m as int]);
+        assert(ctrl[m as int] + delta[m as int] == stop[m as int]);
+        if m == 0 {
+            // n == 1: seq_sum(delta,1) + ctrl[0] = delta[0] + ctrl[0] = stop[0].
+        } else {
+            // Recurse on the prefix of length m, endpoint stop[m-1].
+            delta_sum_disjoint_bounded(ctrl, stop, delta, m, stop[(m - 1) as int]);
+            // IH: seq_sum(delta,m) + ctrl[0] <= stop[m-1]; disjointness: stop[m-1] <= ctrl[m].
+            assert(stop[(m - 1) as int] <= ctrl[m as int]);
+            // seq_sum(delta,n)+ctrl[0] = (seq_sum(delta,m)+ctrl[0]) + delta[m]
+            //   <= stop[m-1] + delta[m] <= ctrl[m] + delta[m] = stop[m] = stop[n-1].
+        }
+    }
+}
+
+/// The T12 SUMMED work bound (THEOREMS.md:123), proved by induction over the call
+/// sequence, entirely outside the wf_p predicates. `call_steps[k]` is call k's
+/// recorded work (last_call_core + last_call_seg, the whole advance of its fresh
+/// per-call counter); `delta[k] = Δ_k`, `area[k] = A_k`. Given the step-2 per-call
+/// postcondition as the pointwise bound, the σ_n span bound `Σ delta ≤ bl` (= |b|,
+/// from `delta_sum_disjoint_bounded`), the area sum `Σ area ≤ p` (= P,
+/// THEOREMS.md:28) and the constructor charge, the total fits
+/// `C_WORK·(bl + r + nn + p) + C_FIXED` with C_WORK = 2·C_CALL.
+pub proof fn summed_work_bound(
+    call_steps: Seq<nat>, delta: Seq<nat>, area: Seq<nat>, n: nat,
+    bl: nat, r: nat, nn: nat, p: nat, try_new_steps: nat,
+)
+    requires
+        n <= call_steps.len(),
+        n <= delta.len(),
+        n <= area.len(),
+        forall|k: int| 0 <= k < n ==>
+            (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k]),
+        seq_sum(delta, n) <= bl,
+        seq_sum(area, n) <= p,
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (bl + r + nn) + (crate::work::C_FIXED as nat),
+    ensures
+        try_new_steps + seq_sum(call_steps, n)
+            <= (crate::work::C_WORK as nat) * (bl + r + nn + p) + (crate::work::C_FIXED as nat),
+{
+    call_steps_sum_bounded(call_steps, delta, area, n);
+    let c = crate::work::C_CALL as nat;
+    assert((crate::work::C_WORK as nat) == 2 * c) by (compute);
+    // Σ call_steps ≤ c·(Σdelta + Σarea) ≤ c·(bl + p).
+    assert(c * (seq_sum(delta, n) + seq_sum(area, n)) <= c * (bl + p)) by (nonlinear_arith)
+        requires
+            seq_sum(delta, n) <= bl,
+            seq_sum(area, n) <= p;
+    // c·(bl+r+nn) + c·(bl+p) = c·(2bl+r+nn+p) ≤ 2c·(bl+r+nn+p) = C_WORK·(bl+r+nn+p).
+    assert(c * (bl + r + nn) + c * (bl + p) <= 2 * c * (bl + r + nn + p)) by (nonlinear_arith);
+    assert((crate::work::C_WORK as nat) * (bl + r + nn + p) == 2 * c * (bl + r + nn + p))
+        by (nonlinear_arith)
+        requires (crate::work::C_WORK as nat) == 2 * c;
+}
+
 } // verus!

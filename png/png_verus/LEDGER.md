@@ -2537,3 +2537,86 @@ the image inflate + selector span; the bound has headroom for the uncounted canv
 cost. Step 3 — the R3 P/G `try_new` prefix/gap charge and the σ_n sum over the call
 sequence via `gap_sum_bounded` (with the cursor-vs-Δ_n caveat) — remains unstarted;
 the summation core is committed but not yet wired to the per-call postcondition.
+
+## M6 T12 GATE 3 Phase E — step 3 capstone: the SUMMED work bound, proved over the call sequence (host run 934 / i686 run 935, both 7456/0, accepted=True)
+
+Baseline `3470a69`. The T12 summed bound is now machine-checked as an induction
+over the call sequence, entirely outside every wf_p predicate (council Q-B
+ruling). Three pure spec/proof additions in the sibling module
+`frame_work_budget.rs` (nothing in the crate imports it — zero blast radius):
+
+- `seq_sum(s: Seq<nat>, n) -> nat` — prefix sum of the first `n` entries.
+- `call_steps_sum_bounded(call_steps, delta, area, n)` — given the per-call
+  postcondition shape `∀k<n: call_steps[k] ≤ C_CALL·(delta[k]+area[k])`, proves
+  `Σ_{k<n} call_steps[k] ≤ C_CALL·(Σ delta + Σ area)` by straight induction.
+- `delta_sum_disjoint_bounded(ctrl, stop, delta, n, limit)` — the σ_n input-span
+  bound by SPAN DISJOINTNESS. With `ctrl[k]+delta[k] == stop[k]` (Δ_k stated
+  additively to avoid truncated nat subtraction) and adjacent spans ordered and
+  disjoint (`stop[k] ≤ ctrl[k+1]`), the inter-frame gaps `ctrl[k+1]−stop[k] ≥ 0`
+  drop out, so `Σ delta + ctrl[0] ≤ stop[n−1] ≤ limit`. A zero-charge call repeats
+  the boundary (`ctrl[k]=stop[k]`, `delta[k]=0`); `stop[n−1] ≤ limit` is the IEND
+  endpoint. This handles the cursor-vs-Δ_n caveat by carrying ctrl/stop directly,
+  not a monotone-cursor telescope.
+- `summed_work_bound(call_steps, delta, area, n, bl, r, nn, p, try_new_steps)` —
+  the capstone. Its ensures verbatim:
+
+```
+try_new_steps + seq_sum(call_steps, n)
+    <= (C_WORK as nat) * (bl + r + nn + p) + (C_FIXED as nat)
+```
+
+  from requires: the per-call bound `∀k<n: call_steps[k] ≤ C_CALL·(delta[k]+area[k])`,
+  `seq_sum(delta,n) ≤ bl`, `seq_sum(area,n) ≤ p`, and the constructor charge
+  `try_new_steps ≤ C_CALL·(bl+r+nn) + C_FIXED`. C_WORK = 2·C_CALL absorbs the sum:
+  `C_CALL·(bl+r+nn) + C_CALL·(bl+p) = C_CALL·(2bl+r+nn+p) ≤ 2·C_CALL·(bl+r+nn+p)`.
+
+The per-call hypothesis is exactly the shape step 2 landed on public `try_next`:
+`last_call_core() + last_call_seg() ≤ pending_call_bound() = per_call_bound(b,
+frame_ranges[n]) = C_CALL·(Δ_n + A_n)`. So the capstone consumes the per-call
+postcondition.
+
+**`P` is the frame-area sum, NOT a byte span.** THEOREMS.md:28 defines `P` as the
+sum of `A_k` over the frames whose data `MFr` inflates. The step-3 worker brief's
+gloss ("P = prefix span `[header_end, fcTL0)`", "P the prefix span") contradicts
+the frozen manifest; the frozen definition governs. With `P = Σ A_k` the summed
+arithmetic closes against `C_WORK·(|b|+R+N+P)+C_FIXED` exactly. The constructor
+charge used is `C_CALL·(|b|+R+N)+C_FIXED`, matching THEOREMS.md:123's
+`steps(Frames::try_new) ≤ C_CALL·(|b|+R+N)+C_FIXED` — no prefix/gap decomposition
+is introduced.
+
+**Slack, stated precisely (frozen caveat 3).** The LANDED per-call bound is
+`C_CALL·(Δ_n + A_n)` only; `area[k]` carries `A_n` once, so the hypothesis
+`Σ area ≤ p` is discharged with `p = P`. The canonical `A_{n−1}` (prior-frame
+disposal/restore) and `N·[SavedAt=n]` (Saved zero-fill) terms are SLACK —
+canvas/disposal/normalization work is recorded only into the `activity` ghost
+trace, never into `work`. With the full canonical per-call bound each `A_k` would
+appear at most twice (A_n in call n, A_{n−1} in call n+1), giving `Σ ≤ 2P`; the
+same `C_WORK = 2·C_CALL` closes it. The lemmas take `area`/`p` abstractly, so they
+hold for whichever instrumentation supplies the per-call bound. These lemmas do
+NOT imply the A_{n−1}/N terms are tight or that canvas work is counted.
+
+**Scope — green partial, arithmetic core done.** What is machine-checked: the
+summation induction and its arithmetic, as reusable lemmas over abstract nat
+sequences, consuming the exact per-call postcondition shape and the span-
+disjointness/area-sum facts. What remains to call it the fully-wired crate-level
+T12 summed theorem: instantiating `call_steps`/`delta`/`area` from a concrete
+finite iterator call sequence (a ghost call trace) and discharging
+`Σ delta ≤ |b|` from the `doc.frame_ranges` control-offset/reader-stop spans via
+`delta_sum_disjoint_bounded` and `Σ area ≤ P` from the model. That instantiation
+is cross-module connective tissue (it would read `frame_ranges` disjointness and
+`per_call_delta`/area from the document model); it is not built here, to keep the
+tree green. The capstone arithmetic it would feed is proved.
+
+STOP-trigger guards, all respected: no stored numeric charge component touched in
+`FrameState::wf`/`iterator_wf`/`strict_iterator_wf` (png.rs/frame_state.rs
+untouched); C_CALL=1024 / C_WORK=2048 / C_FIXED=65536 read only, unchanged; public
+`try_next` EXEC signature unchanged; no second input pass; no new concrete
+Doc/Frames field (only pure spec/proof fns in a sibling module); no frozen-text
+edit (THEOREMS.md read only); no rlimit/solver/vstd/RUST_MIN_STACK change (recorded
+run-332/333 command, default solver limits, num_threads=8 performance knob only).
+No proof holes: no assume/admit/external_body/assume_specification in added lines.
+`frame_transport_model.rs` byte-identical. Only `frame_work_budget.rs` changed
+(+159 lines). Evidence `direct-gate3-phaseE-step3summed-{host-0934,i686-0935}.json`
+sealed in `SHA256SUMS`. RUNLOG rows 934/935 (CREDIT); NO-CREDIT probes 932
+(`--verify-module png`, 127/0) and 933 (`--verify-module frame_work_budget`, 31/0)
+precede them. No commit — the coordinator re-verifies, commits, and pushes.
