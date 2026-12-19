@@ -2538,11 +2538,16 @@ cost. Step 3 — the R3 P/G `try_new` prefix/gap charge and the σ_n sum over th
 sequence via `gap_sum_bounded` (with the cursor-vs-Δ_n caveat) — remains unstarted;
 the summation core is committed but not yet wired to the per-call postcondition.
 
-## M6 T12 GATE 3 Phase E — step 3 capstone: the SUMMED work bound, proved over the call sequence (host run 934 / i686 run 935, both 7456/0, accepted=True)
+## M6 T12 GATE 3 Phase E — step 3 capstone: the SUMMED work bound arithmetic (CONDITIONAL, over abstract sequences; host run 934 / i686 run 935, both 7456/0, accepted=True)
 
-Baseline `3470a69`. The T12 summed bound is now machine-checked as an induction
-over the call sequence, entirely outside every wf_p predicate (council Q-B
-ruling). Three pure spec/proof additions in the sibling module
+Baseline `3470a69`. The T12 summed-bound ARITHMETIC is machine-checked as an
+induction over abstract nat sequences, CONDITIONAL on the per-call and
+span/area hypotheses — entirely outside every wf_p predicate (council Q-B
+ruling). The hypotheses are exactly the shape `try_next` (step 2) and the
+document model will supply, but the instantiation that discharges them from a
+concrete iterator call trace is NOT built here (see Scope). This run therefore
+does NOT claim the crate-level T12 summed theorem end-to-end. Three pure
+spec/proof additions in the sibling module
 `frame_work_budget.rs` (nothing in the crate imports it — zero blast radius):
 
 - `seq_sum(s: Seq<nat>, n) -> nat` — prefix sum of the first `n` entries.
@@ -2586,7 +2591,8 @@ is introduced.
 
 **Slack, stated precisely (frozen caveat 3).** The LANDED per-call bound is
 `C_CALL·(Δ_n + A_n)` only; `area[k]` carries `A_n` once, so the hypothesis
-`Σ area ≤ p` is discharged with `p = P`. The canonical `A_{n−1}` (prior-frame
+`Σ area ≤ p` MUST be discharged by a caller with `p = P` (that discharge is a
+remaining task — see Scope — not done in this run). The canonical `A_{n−1}` (prior-frame
 disposal/restore) and `N·[SavedAt=n]` (Saved zero-fill) terms are SLACK —
 canvas/disposal/normalization work is recorded only into the `activity` ghost
 trace, never into `work`. With the full canonical per-call bound each `A_k` would

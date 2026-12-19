@@ -475,7 +475,7 @@ pub proof fn delta_sum_disjoint_bounded(
         n <= stop.len(),
         n <= delta.len(),
         forall|k: int| 0 <= k < n ==> #[trigger] ctrl[k] + delta[k] == stop[k],
-        forall|k: int| 0 <= k + 1 < n ==> #[trigger] stop[k] <= ctrl[k + 1],
+        forall|k: int| 0 <= k && k + 1 < n ==> #[trigger] stop[k] <= ctrl[k + 1],
         n > 0 ==> stop[(n - 1) as int] <= limit,
     ensures
         n > 0 ==> seq_sum(delta, n) + ctrl[0] <= stop[(n - 1) as int],
