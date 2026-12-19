@@ -2709,7 +2709,7 @@ RUNLOG rows 940/941 (CREDIT); NO-CREDIT probe 939 (`--verify-module
 frame_work_budget`, 36/0) precedes them. No commit — the coordinator re-verifies,
 commits, pushes, and spawns the review.
 
-## M6 T12 GATE 3 Phase E — step 5: the two residual step-4 gaps closed (host run 943 / i686 run 944, both 7464/0, accepted=True)
+## M6 T12 GATE 3 Phase E — step 5: budget-prefix summed bound (host run 943 / i686 run 944, both 7464/0, accepted=True) [SUPERSEDED — see the step-5 fix below; the original "two residual gaps closed" claim was FALSE for gap (b)]
 
 > **CORRECTION (2026-12-19, adversarial review, HIGH).** The "Gap (b), resolved"
 > claim in this entry is FALSE and has been retracted; see the correction entry at
@@ -2772,13 +2772,17 @@ only this prose. Gap (b) is OPEN.
 **Gap (a), resolved — concrete `call_steps`, no stored total.** The council Q-B route:
 express `call_steps` as a function of the document and sum it OUTSIDE every wf_p
 predicate. `per_call_bound_seq` is that frame-function; `call_steps[k] =
-per_call_bound(b, doc.frames[k]) = C_CALL·(Δ_k + A_k)`. Each ACTUAL per-call recorded
-work `last_call_core()+last_call_seg()` is bounded by this exact value, call by call, by
-step-2's already-landed PUBLIC `try_next` postcondition (png.rs:2047, `… ≤
-pending_call_bound() = per_call_bound(b, frame_ranges@[k])`); and `frame_ranges@ =
-doc.view().frames` (`walk_state::Doc::view`), so the per-call summand here is the SAME
-quantity. Summing the budget frame-function therefore bounds the run's total recorded
-work termwise. No ghost call trace and no running numeric total were added, so nothing
+per_call_bound(b, doc.frames[k]) = C_CALL·(Δ_k + A_k)`. For an INDEXED animation call
+(`frame_index().is_some()`), the actual per-call recorded work
+`last_call_core()+last_call_seg()` is bounded by this exact value by step-2's
+already-landed PUBLIC `try_next` postcondition (png.rs:2047, `… ≤ pending_call_bound()
+= per_call_bound(b, frame_ranges@[k])`); and `frame_ranges@ = doc.view().frames`
+(`walk_state::Doc::view`), so the per-call summand here is the SAME quantity. A
+non-animated `Kind::Single` call has `index()==None` and no budget entry — its A_0=N
+charge rides the constructor N term, handled separately. Summing the budget
+frame-function therefore bounds the indexed animation calls' recorded work termwise;
+it does NOT by itself form a single mechanized sum of the whole run's actual work (see
+the Honest scope paragraph and the step-5 fix below). No ghost call trace and no running numeric total were added, so nothing
 new enters `iterator_wf`/`strict_iterator_wf`/`FrameState::wf`.
 
 **Honest scope of what step 5 proves (as corrected 2026-12-19).**

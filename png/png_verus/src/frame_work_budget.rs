@@ -799,8 +799,9 @@ pub open spec fn area_total(doc: m::Doc) -> nat {
 /// The area prefix of the first `n` recorded frames never exceeds the full
 /// frame-area sum. Direct prefix-sum monotonicity. This lets `summed_work_bound_doc`
 /// be instantiated with `p = area_total(doc)`, giving the summed bound stated with
-/// `area_total` — NOT with the frozen `P`, which `area_total` over-counts whenever a
-/// recorded frame's data fails to inflate (see `area_total`). Gap (b) is OPEN.
+/// `area_total` — NOT with the frozen `P`, which `area_total` over-counts when the
+/// first frame-data error occurs before the last recorded frame (see `area_total`).
+/// Gap (b) is OPEN.
 pub proof fn area_prefix_le_total(doc: m::Doc, n: nat)
     requires n <= doc.frames.len(),
     ensures seq_sum(area_seq(doc), n) <= area_total(doc),
@@ -835,8 +836,9 @@ pub open spec fn per_call_bound_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
 ///
 /// This is the bound stated with `area_total(doc)`, the frame-area sum over ALL
 /// `doc.frames`. It does NOT claim `area_total(doc) ≤ P` and does NOT imply the
-/// frozen `C_WORK·(|b|+R+N+P)+C_FIXED`: `area_total` over-counts `P` whenever a
-/// recorded frame's data fails to inflate (see `area_total` for the counterexample).
+/// frozen `C_WORK·(|b|+R+N+P)+C_FIXED`: `area_total` over-counts `P` when the first
+/// frame-data error occurs before the last recorded frame (see `area_total` for the
+/// counterexample).
 /// GAP (b) is OPEN — tying the area sum to the frozen `P` needs the reachability
 /// facts (`Policy`, `iterator_data_model::suffix`/`reached`) that this structural
 /// lemma, taking only `transport::result`, does not have.
