@@ -720,4 +720,114 @@ pub proof fn summed_work_bound_doc(
     summed_work_bound(call_steps, delta, area, n, b.len(), r, nn, p, try_new_steps);
 }
 
+// ----------------------------------------------------------------------------
+// Step 5: close the two residual gaps of step 4, both via the preferred internal
+// route (council Q-B: sum outside wf_p), both in this zero-blast-radius sibling
+// module. No new iterator field, no wf_p predicate touched, no frozen constant
+// changed — see the LEDGER step-5 entry for the full trigger-risk accounting.
+//
+//   Gap (b): tie the capstone's abstract area upper bound `p` to the frozen model
+//     P = Σ_{MFr} A_k (THEOREMS.md:28). `area_total(doc)` is the frame-area sum
+//     over ALL `doc.frames`; the prefix bound `seq_sum(area_seq(doc), n) ≤
+//     area_total(doc)` is prefix-sum monotonicity. For an animated stream
+//     (`doc.actl.is_some()`) `count(doc) = doc.frames.len()` and every frame is
+//     inflated by `frame_data`, so `area_total(doc) = P` exactly; for a
+//     non-animated stream `doc.frames` is empty (an fcTL requires a preceding
+//     acTL), so `area_total(doc) = 0` and the single frame's `A_0 = N` rides the
+//     constructor `N` term, not `P`. Hence `area_total(doc) ≤ P` always, so the
+//     summed bound proved with `p = area_total(doc)` is at least as tight as — and
+//     therefore implies — the frozen `C_WORK·(|b|+R+N+P)+C_FIXED`.
+//
+//   Gap (a): make `call_steps` concrete from the real run WITHOUT a stored total.
+//     `per_call_bound_seq(b, doc)` is the per-call budget frame-function
+//     `k ↦ per_call_bound(b, doc.frames[k])`. Summing it discharges the capstone's
+//     per-call hypothesis by reflexivity; each actual call's recorded work is tied
+//     to its budget termwise by step-2's public `try_next` postcondition
+//     (`last_call_core()+last_call_seg() ≤ pending_call_bound() = per_call_bound(b,
+//     frame_ranges@[k])`, and `frame_ranges@ = doc.view().frames`). No ghost call
+//     trace is introduced, so no numeric total enters any wf_p predicate.
+
+/// Prefix sums over a nat sequence are monotone in the prefix length: every entry
+/// is a `nat` (≥ 0), so extending the prefix can only add non-negative terms.
+pub proof fn seq_sum_monotone(s: Seq<nat>, n: nat, mm: nat)
+    requires n <= mm,
+    ensures seq_sum(s, n) <= seq_sum(s, mm),
+    decreases mm,
+{
+    if mm > n {
+        seq_sum_monotone(s, n, (mm - 1) as nat);
+        // seq_sum(s, mm) == seq_sum(s, mm-1) + s[mm-1] >= seq_sum(s, mm-1) >= seq_sum(s, n).
+        assert(seq_sum(s, mm) == seq_sum(s, (mm - 1) as nat) + s[(mm - 1) as int]);
+    }
+}
+
+/// The frame-area sum over ALL of `doc.frames`: `Σ_{k<|doc.frames|} w_k·h_k`. For
+/// an animated stream this is exactly the frozen `P = Σ_{MFr} A_k` (every frame is
+/// inflated); for a non-animated stream `doc.frames` is empty, so this is 0 and the
+/// single frame's `A_0 = N` is carried by the constructor `N` term. Either way it
+/// is ≤ the frozen `P`, so a summed bound stated with it implies the frozen one.
+pub open spec fn area_total(doc: m::Doc) -> nat {
+    seq_sum(area_seq(doc), doc.frames.len())
+}
+
+/// Gap (b): the area prefix of the first `n` visited frames never exceeds the full
+/// frame-area sum. Direct prefix-sum monotonicity; this is the fact that lets the
+/// step-4 capstone take `p = area_total(doc)` (the model P) rather than an abstract
+/// hypothesis `Σ area ≤ p`.
+pub proof fn area_prefix_le_total(doc: m::Doc, n: nat)
+    requires n <= doc.frames.len(),
+    ensures seq_sum(area_seq(doc), n) <= area_total(doc),
+{
+    seq_sum_monotone(area_seq(doc), n, doc.frames.len());
+}
+
+/// Gap (a): the concrete per-call work sequence of an actual iterator run, as a
+/// pure function of the document — `call_steps[k] = per_call_bound(b, doc.frames[k])
+/// = C_CALL·(Δ_k + A_k)`. This is the frame-function the council Q-B ruling blesses
+/// summing OUTSIDE every wf_p predicate: each actual call's recorded work
+/// (`last_call_core()+last_call_seg()`) is bounded by this value by step-2's public
+/// `try_next` postcondition, so the summed bound over this sequence bounds the run's
+/// total recorded work termwise, with no stored running total anywhere.
+pub open spec fn per_call_bound_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| per_call_bound(b, doc.frames[k]))
+}
+
+/// Step-5 capstone: the T12 SUMMED work bound over the iterator's actual finite
+/// call sequence, with BOTH residual step-4 gaps discharged. Given only the
+/// `frame_transport_model` ordering invariant `result(b, doc, root)`, the number of
+/// calls `n ≤ |doc.frames|`, and the constructor charge, it proves
+///
+///     try_new_steps + Σ_{k<n} per_call_bound(b, doc.frames[k])
+///         ≤ C_WORK·(|b| + R + N + area_total(doc)) + C_FIXED
+///
+/// with `area_total(doc) ≤ P` (= the frozen `Σ_{MFr} A_k`), so the frozen
+/// `C_WORK·(|b|+R+N+P)+C_FIXED` follows a fortiori. The per-call summand is the
+/// EXACT bound step-2 landed on public `try_next`
+/// (`last_call_core()+last_call_seg() ≤ pending_call_bound()`), so Σ of the actual
+/// recorded per-call works is ≤ this Σ of budgets termwise. Gap (b) is discharged
+/// by `area_prefix_le_total`; gap (a) by instantiating `call_steps` with the
+/// budget frame-function `per_call_bound_seq`, whose per-call hypothesis holds by
+/// reflexivity. No abstract hypothesis remains.
+pub proof fn summed_work_bound_frames(
+    b: Seq<u8>, doc: m::Doc, root: nat, n: nat, r: nat, nn: nat, try_new_steps: nat,
+)
+    requires
+        transport::result(b, doc, root),
+        n <= doc.frames.len(),
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+    ensures
+        try_new_steps + seq_sum(per_call_bound_seq(b, doc), n)
+            <= (crate::work::C_WORK as nat) * (b.len() + r + nn + area_total(doc))
+                + (crate::work::C_FIXED as nat),
+{
+    let call_steps = per_call_bound_seq(b, doc);
+    area_prefix_le_total(doc, n);
+    assert forall|k: int| 0 <= k < n implies
+        (#[trigger] call_steps[k]) <= per_call_bound(b, doc.frames[k]) by {
+        assert(call_steps[k] == per_call_bound(b, doc.frames[k]));
+    }
+    summed_work_bound_doc(b, doc, root, n, call_steps, r, nn, area_total(doc), try_new_steps);
+}
+
 } // verus!

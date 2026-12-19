@@ -2708,3 +2708,93 @@ no assume/admit/external_body/assume_specification in added lines.
 RUNLOG rows 940/941 (CREDIT); NO-CREDIT probe 939 (`--verify-module
 frame_work_budget`, 36/0) precedes them. No commit — the coordinator re-verifies,
 commits, pushes, and spawns the review.
+
+## M6 T12 GATE 3 Phase E — step 5: the two residual step-4 gaps closed (host run 943 / i686 run 944, both 7464/0, accepted=True)
+
+Baseline `817508b`. Step 4 left the step-4 capstone `summed_work_bound_doc` with two
+open hypotheses: `call_steps` was taken abstractly (gap a), and `p` was an abstract
+upper bound on `Σ A_k` not yet tied to the frozen model `P` (gap b). Step 5 closes
+both via the preferred internal route (council Q-B: sum outside wf_p), with NO new
+iterator field and NO wf_p predicate touched. Five pure additions in the sibling
+module `frame_work_budget.rs` (nothing imports it — zero blast radius;
+`frame_transport_model.rs` byte-identical):
+
+- `seq_sum_monotone(s, n, mm)` — prefix sums over a nat sequence are monotone in the
+  prefix length (every entry is a `nat`, so a longer prefix only adds non-negative
+  terms). One-line induction.
+- `area_total(doc)` — the frame-area sum over ALL `doc.frames`,
+  `seq_sum(area_seq(doc), doc.frames.len())`.
+- `area_prefix_le_total(doc, n)` (gap b) — `seq_sum(area_seq(doc), n) ≤ area_total(doc)`
+  for `n ≤ |doc.frames|`, direct from `seq_sum_monotone`.
+- `per_call_bound_seq(b, doc)` (gap a) — the per-call budget frame-function
+  `Seq::new(|doc.frames|, k ↦ per_call_bound(b, doc.frames[k]))`.
+- `summed_work_bound_frames(b, doc, root, n, r, nn, try_new_steps)` — the step-5
+  capstone. Ensures verbatim
+
+```
+try_new_steps + seq_sum(per_call_bound_seq(b, doc), n)
+    <= (C_WORK as nat) * (b.len() + r + nn + area_total(doc)) + (C_FIXED as nat)
+```
+
+  from ONLY `transport::result(b, doc, root)`, `n ≤ |doc.frames|`, and the constructor
+  charge `try_new_steps ≤ C_CALL·(|b|+R+N)+C_FIXED`. No abstract hypothesis remains: it
+  instantiates `summed_work_bound_doc` with `call_steps = per_call_bound_seq` (per-call
+  hypothesis holds by reflexivity) and `p = area_total(doc)` (discharged by
+  `area_prefix_le_total`).
+
+**Gap (b), resolved — `area_total(doc) ≤ P`, equality on the animated path.** The
+frozen `P = Σ_{MFr} A_k` sums `A_k = w_k·h_k` over the frames whose data `MFr`
+inflates (THEOREMS.md:28). In the model `count(doc) = if doc.actl.is_some()
+{doc.frames.len()} else {1}` (`iterator_data_model`), and for an animated stream every
+`k < count(doc) = |doc.frames|` is inflated through `frame_data → frame_stream`
+(`frame_transport_model`), so `area_total(doc)` sums over EXACTLY the inflated frames:
+`area_total(doc) = P`. For a non-animated stream `doc.frames` is empty — an fcTL chunk
+is only pushed to `doc.frames` on the `Name::Fctl` branch, which requires a preceding
+acTL (`document_model::own`), so `actl.is_none() ⇒ |doc.frames| = 0` — giving
+`area_total(doc) = 0`, while that stream's single default frame has `A_0 = N` carried
+by the constructor `nn = N` term, not by `P`. So `area_total(doc) ≤ P` ALWAYS. The
+step-5 capstone states the bound with `area_total(doc)`, which is at least as tight as
+the frozen `C_WORK·(|b|+R+N+P)+C_FIXED` and therefore implies it. No spec-level
+conflict: the worker brief's concern ("area_seq ≤ P may fail if not every doc.frame is
+inflated") does not arise, because the only non-inflated single frame lives in a stream
+whose `doc.frames` is empty, so it never enters `area_seq`.
+
+**Gap (a), resolved — concrete `call_steps`, no stored total.** The council Q-B route:
+express `call_steps` as a function of the document and sum it OUTSIDE every wf_p
+predicate. `per_call_bound_seq` is that frame-function; `call_steps[k] =
+per_call_bound(b, doc.frames[k]) = C_CALL·(Δ_k + A_k)`. Each ACTUAL per-call recorded
+work `last_call_core()+last_call_seg()` is bounded by this exact value, call by call, by
+step-2's already-landed PUBLIC `try_next` postcondition (png.rs:2047, `… ≤
+pending_call_bound() = per_call_bound(b, frame_ranges@[k])`); and `frame_ranges@ =
+doc.view().frames` (`walk_state::Doc::view`), so the per-call summand here is the SAME
+quantity. Summing the budget frame-function therefore bounds the run's total recorded
+work termwise. No ghost call trace and no running numeric total were added, so nothing
+new enters `iterator_wf`/`strict_iterator_wf`/`FrameState::wf`.
+
+**Honest scope of what step 5 proves.** `summed_work_bound_frames` is the summed T12
+statement over the real completed walk with both hypotheses discharged internally: the
+sum of the per-call BUDGETS (each independently ≥ its call's actual work, by the public
+per-call theorem) plus the constructor charge fits the global
+`C_WORK·(|b|+R+N+area_total)+C_FIXED`, and `area_total ≤ P`. The connection from this to
+"Σ of the iterator's ACTUAL recorded works ≤ global" is termwise (per-call postcondition
+applied by whoever drives the iterator); step 5 deliberately does NOT form a single
+mechanized `Σ actual_work` object, because doing so would need either a stored numeric
+total (a HARD STOP trigger) or a ghost call-trace Seq, and the council Q-B ruling
+directs the summation to be of the doc-level frame-function instead. This is the route
+the brief named as preferred; no STOP trigger was crossed and no council question is
+surfaced.
+
+STOP-trigger guards, all respected: no stored numeric charge/total component in
+`FrameState::wf`/`iterator_wf`/`strict_iterator_wf` (png.rs/frame_state.rs untouched);
+C_CALL=1024 / C_WORK=2048 / C_FIXED=65536 read only; public `try_next` EXEC signature
+unchanged; no second input pass; no new concrete Doc/Frames field (only pure spec/proof
+fns in a sibling module); no frozen-text edit (THEOREMS read only); no
+rlimit/solver/vstd/RUST_MIN_STACK change (recorded run-332/333 command, default solver
+limits, num_threads=8 only). No proof holes: no assume/admit/external_body/
+assume_specification in added lines. `frame_transport_model.rs` byte-identical; only
+`frame_work_budget.rs` changed (+3 proof fns, +2 spec fns; 36→39 module-verified fns →
+7461→7464 crate-wide). Evidence
+`direct-gate3-phaseE-step5-{host-0943,i686-0944}.json` sealed in `SHA256SUMS`. RUNLOG
+rows 943/944 (CREDIT); NO-CREDIT probe 942 (`--verify-module frame_work_budget`, 39/0)
+precedes them. No commit — the coordinator re-verifies, commits, pushes, and spawns the
+review.
