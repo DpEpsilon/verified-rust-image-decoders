@@ -22,6 +22,8 @@ use crate::model;
 use crate::frame_transport_model as transport;
 #[cfg(verus_only)]
 use crate::walk_model::Frame;
+#[cfg(verus_only)]
+use crate::document_model as m;
 
 verus! {
 
@@ -538,6 +540,184 @@ pub proof fn summed_work_bound(
     assert((crate::work::C_WORK as nat) * (bl + r + nn + p) == 2 * c * (bl + r + nn + p))
         by (nonlinear_arith)
         requires (crate::work::C_WORK as nat) == 2 * c;
+}
+
+// ----------------------------------------------------------------------------
+// Step 4: INSTANTIATE the step-3 capstone over the iterator's actual finite call
+// sequence — the concrete `doc.frames` of a completed walk (`transport::result`),
+// NOT abstract nat sequences. Still entirely outside every wf_p predicate and in
+// the zero-blast-radius sibling module; no stored numeric total, no new concrete
+// field. The load-bearing new fact is `reader_stop_is_next_frame`: frame n's data
+// reader halts exactly at the next fcTL (or IEND), so adjacent frame spans abut
+// and `Σ Δ_n ≤ |b|` holds against the REAL document, discharging the step-3
+// capstone's `Σ delta ≤ bl` hypothesis from the `frame_transport_model` ordering
+// chain rather than assuming it.
+
+/// Load-bearing span lemma. The frame-data reader (`reader_stop`, fdat path) walks
+/// the in-frame chunks from `p` and halts at the first chunk that is NOT in-frame;
+/// `next_frame` performs the same walk and reports where it lands. So whenever
+/// `next_frame(b, p) = Some(q)` (the walk reaches an fcTL at `q`), the reader halts
+/// at exactly that `q`. Proved by induction mirroring both walks on `model::frame`:
+/// the in-frame chunk step is `reader_chunk_next_frame` (one chunk leaves
+/// `next_frame` unchanged), the fcTL stop is the `Some(p)` base case. This is the
+/// fact that turns the `linked` ordering chain into the step-3 disjointness
+/// `stop[k] = ctrl[k+1]`.
+pub proof fn reader_stop_is_next_frame(b: Seq<u8>, p: nat, q: nat)
+    requires transport::next_frame(b, p) == Some(q),
+    ensures reader_stop(b, p, true) == q,
+    decreases b.len() - p,
+{
+    match model::frame(b, p) {
+        Err(_) => { },
+        Ok(c) => {
+            if c.ty == seq![b'I', b'E', b'N', b'D'] {
+            } else if c.ty == seq![b'f', b'c', b'T', b'L'] {
+                // next_frame(b,p) == Some(p), so q == p; reader_chunk is None here,
+                // so reader_stop(b,p,true) == p == q.
+            } else {
+                model::reader_chunk_bounds(b, p, true);
+                assert(model::reader_chunk(b, p, true).is_some());
+                transport::reader_chunk_next_frame(b, p, true);
+                // next_frame(b, c.next) == next_frame(b, p) == Some(q).
+                reader_stop_is_next_frame(b, c.next, q);
+            }
+        },
+    }
+}
+
+/// The frame span charged to call `k`, stated as the ordered triple the step-3
+/// capstone consumes: `ctrl[k]` = frame k's fcTL offset, `stop[k]` = where its data
+/// reader halts, `delta[k]` = Δ_k = `stop[k] − ctrl[k]`.
+pub open spec fn ctrl_seq(doc: m::Doc) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| doc.frames[k].control_offset)
+}
+pub open spec fn stop_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| reader_stop(b, transport::frame_start(b, doc.frames[k]), true))
+}
+pub open spec fn delta_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| per_call_delta(b, doc.frames[k]))
+}
+/// The frame-area sequence A_k = w_k·h_k (THEOREMS.md:28). Its prefix sum is the
+/// `P` contribution of the visited frames.
+pub open spec fn area_seq(doc: m::Doc) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| (doc.frames[k].width as nat) * (doc.frames[k].height as nat))
+}
+
+/// Per-call span shape, from the walk invariant `result`: a validated fcTL site is
+/// 38 bytes (`frame_start_offset`), the reader cannot halt before its own data
+/// start (`reader_stop_bounds`), so `ctrl[k] + Δ_k = stop[k]` additively (no
+/// truncated subtraction) and `stop[k] ≤ |b|`.
+pub proof fn per_call_span_shape(b: Seq<u8>, doc: m::Doc, root: nat, k: nat)
+    requires transport::result(b, doc, root), k < doc.frames.len(),
+    ensures
+        doc.frames[k as int].control_offset + per_call_delta(b, doc.frames[k as int])
+            == reader_stop(b, transport::frame_start(b, doc.frames[k as int]), true),
+        reader_stop(b, transport::frame_start(b, doc.frames[k as int]), true) <= b.len(),
+{
+    let fr = doc.frames[k as int];
+    assert(transport::valid_site(b, fr));
+    transport::frame_start_offset(b, fr);
+    // valid_site ⇒ frame(b, control_offset) = Ok(c), c.len = 26, so
+    // c.next = control_offset + 38 ≤ |b|; frame_start(b,fr) = c.next.
+    assert(transport::frame_start(b, fr) <= b.len());
+    reader_stop_bounds(b, transport::frame_start(b, fr), true);
+    // reader_stop ≥ frame_start = control_offset + 38 ≥ control_offset, so the
+    // nat subtraction in per_call_delta is exact.
+}
+
+/// Span disjointness, the step-3 load-bearing hypothesis, discharged from the
+/// `frame_transport_model` ordering chain. `result` ⇒ `linked`, whose per-frame
+/// clause gives `next_frame(b, frame_start(b, frames[k])) = Some(frames[k+1]
+/// .control_offset)`; `reader_stop_is_next_frame` turns that into the exact
+/// `stop[k] = ctrl[k+1]`.
+pub proof fn per_call_span_disjoint(b: Seq<u8>, doc: m::Doc, root: nat, k: nat)
+    requires transport::result(b, doc, root), k + 1 < doc.frames.len(),
+    ensures
+        reader_stop(b, transport::frame_start(b, doc.frames[k as int]), true)
+            == doc.frames[(k + 1) as int].control_offset,
+{
+    assert(transport::linked(b, doc.frames, root, b.len()));
+    // linked's forall at i = k+1.
+    assert(transport::next_frame(b, transport::frame_start(b, doc.frames[k as int]))
+        == Some(doc.frames[(k + 1) as int].control_offset));
+    reader_stop_is_next_frame(b, transport::frame_start(b, doc.frames[k as int]),
+        doc.frames[(k + 1) as int].control_offset);
+}
+
+/// Σ Δ_n ≤ |b| over the REAL document frames (checkpoint 2). Builds the ctrl/stop/
+/// delta sequences from `doc.frames`, discharges the three step-3 disjointness
+/// hypotheses pointwise via `per_call_span_shape`/`per_call_span_disjoint`, and
+/// feeds `delta_sum_disjoint_bounded` with `limit = |b|`.
+pub proof fn delta_sum_le_input(b: Seq<u8>, doc: m::Doc, root: nat, n: nat)
+    requires transport::result(b, doc, root), n <= doc.frames.len(),
+    ensures seq_sum(delta_seq(b, doc), n) <= b.len(),
+{
+    let ctrl = ctrl_seq(doc);
+    let stop = stop_seq(b, doc);
+    let delta = delta_seq(b, doc);
+    assert forall|k: int| 0 <= k < n implies
+        #[trigger] ctrl[k] + delta[k] == stop[k] by {
+        per_call_span_shape(b, doc, root, k as nat);
+    }
+    assert forall|k: int| 0 <= k && k + 1 < n implies
+        #[trigger] stop[k] <= ctrl[k + 1] by {
+        per_call_span_disjoint(b, doc, root, k as nat);
+    }
+    if n > 0 {
+        per_call_span_shape(b, doc, root, (n - 1) as nat);
+    }
+    delta_sum_disjoint_bounded(ctrl, stop, delta, n, b.len());
+}
+
+/// Step 4 capstone: the T12 SUMMED work bound over the iterator's actual finite
+/// call sequence. `call_steps[k]` is call k's recorded work; the hypothesis
+/// `call_steps[k] ≤ per_call_bound(b, frames[k])` is EXACTLY the per-call
+/// postcondition step 2 landed on public `try_next`
+/// (`last_call_core()+last_call_seg() ≤ pending_call_bound()`). This lemma
+/// discharges the step-3 capstone's `Σ delta ≤ |b|` from the real document
+/// (`delta_sum_le_input`), identifies `per_call_bound` with `C_CALL·(Δ_k + A_k)`,
+/// and feeds `summed_work_bound`, yielding
+///     try_new_steps + Σ_{k<n} call_steps[k]
+///         ≤ C_WORK·(|b| + R + N + P) + C_FIXED
+/// with `P` any upper bound on `Σ_{k<n} A_k` (= the frame-area sum, THEOREMS.md:28)
+/// and the constructor charge `try_new_steps ≤ C_CALL·(|b|+R+N)+C_FIXED`.
+///
+/// GAP (honest): this consumes `call_steps` abstractly with the per-call bound as
+/// hypothesis, so it bounds whatever actual per-call works a caller supplies; it
+/// does NOT itself construct that `call_steps` sequence from the iterator's ghost
+/// history (that needs a ghost call trace on the iterator — deliberately not added,
+/// to avoid any wf_p numeric total). Likewise `p` is an abstract upper bound on
+/// `Σ A_k`; identifying it with the model's `P = Σ_{MFr} A_k` is a model-level step.
+pub proof fn summed_work_bound_doc(
+    b: Seq<u8>, doc: m::Doc, root: nat, n: nat,
+    call_steps: Seq<nat>, r: nat, nn: nat, p: nat, try_new_steps: nat,
+)
+    requires
+        transport::result(b, doc, root),
+        n <= doc.frames.len(),
+        n <= call_steps.len(),
+        forall|k: int| 0 <= k < n ==>
+            (#[trigger] call_steps[k]) <= per_call_bound(b, doc.frames[k]),
+        seq_sum(area_seq(doc), n) <= p,
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+    ensures
+        try_new_steps + seq_sum(call_steps, n)
+            <= (crate::work::C_WORK as nat) * (b.len() + r + nn + p) + (crate::work::C_FIXED as nat),
+{
+    let delta = delta_seq(b, doc);
+    let area = area_seq(doc);
+    delta_sum_le_input(b, doc, root, n);
+    // per_call_bound(b, frames[k]) == C_CALL·(delta[k] + area[k]); the per-call
+    // hypothesis therefore gives summed_work_bound's pointwise requirement.
+    assert forall|k: int| 0 <= k < n implies
+        (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k]) by {
+        assert(delta[k] == per_call_delta(b, doc.frames[k]));
+        assert(area[k] == (doc.frames[k].width as nat) * (doc.frames[k].height as nat));
+        assert(per_call_bound(b, doc.frames[k])
+            == (crate::work::C_CALL as nat) * (delta[k] + area[k]));
+    }
+    summed_work_bound(call_steps, delta, area, n, b.len(), r, nn, p, try_new_steps);
 }
 
 } // verus!

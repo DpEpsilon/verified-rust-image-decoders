@@ -2626,3 +2626,85 @@ No proof holes: no assume/admit/external_body/assume_specification in added line
 sealed in `SHA256SUMS`. RUNLOG rows 934/935 (CREDIT); NO-CREDIT probes 932
 (`--verify-module png`, 127/0) and 933 (`--verify-module frame_work_budget`, 31/0)
 precede them. No commit — the coordinator re-verifies, commits, and pushes.
+
+## M6 T12 GATE 3 Phase E — step 4: the step-3 capstone INSTANTIATED over the real document frames (host run 940 / i686 run 941, both 7461/0, accepted=True)
+
+Baseline `5a53f17`. The step-3 summed-work capstone (`summed_work_bound`, proved
+over abstract nat sequences) is now instantiated over the iterator's actual finite
+call sequence — the concrete `doc.frames` of a completed walk
+(`frame_transport_model::result`) — so the capstone's `Σ delta ≤ bl` hypothesis is
+DISCHARGED from the `frame_transport_model` ordering chain rather than assumed.
+Five pure spec/proof additions in the sibling module `frame_work_budget.rs`
+(nothing imports it — zero blast radius; `frame_transport_model.rs` byte-identical):
+
+- `reader_stop_is_next_frame(b, p, q)` — THE load-bearing new lemma. The
+  frame-data reader (`reader_stop`, fdat path) and `next_frame` perform the same
+  chunk walk, so whenever `next_frame(b, p) = Some(q)` the reader halts at exactly
+  `q`. Induction on `model::frame`: the in-frame step is the existing
+  `reader_chunk_next_frame` (one chunk leaves `next_frame` unchanged), the fcTL stop
+  is the `Some(p)` base case, IEND/error are vacuous against the `Some(q)`
+  hypothesis. No new lemma in `frame_transport_model.rs`.
+- `ctrl_seq`/`stop_seq`/`delta_seq`/`area_seq(doc)` — the four `Seq::new` sequences
+  over `doc.frames`: `ctrl[k]` = frame k's fcTL offset, `stop[k]` = reader halt,
+  `delta[k]` = Δ_k = `per_call_delta`, `area[k]` = A_k = w_k·h_k.
+- `per_call_span_shape(b, doc, root, k)` — from `result`: a validated fcTL site is
+  38 bytes (`frame_start_offset`) and the reader cannot halt before its own data
+  start (`reader_stop_bounds`), giving the additive `ctrl[k] + Δ_k = stop[k]` (no
+  truncated nat subtraction) and `stop[k] ≤ |b|`.
+- `per_call_span_disjoint(b, doc, root, k)` — the step-3 disjointness, discharged:
+  `result ⇒ linked`, whose per-frame clause gives
+  `next_frame(b, frame_start(b, frames[k])) = Some(frames[k+1].control_offset)`;
+  `reader_stop_is_next_frame` turns that into the EXACT `stop[k] = ctrl[k+1]`
+  (frame spans abut, not merely nest).
+- `delta_sum_le_input(b, doc, root, n)` (checkpoint 2) — `Σ_{k<n} Δ_k ≤ |b|` over
+  the REAL frames. Builds ctrl/stop/delta from `doc.frames`, discharges the three
+  `delta_sum_disjoint_bounded` hypotheses pointwise via the two per-call lemmas,
+  feeds it with `limit = |b|`.
+- `summed_work_bound_doc(b, doc, root, n, call_steps, r, nn, p, try_new_steps)`
+  (checkpoint 3 / capstone) — ensures verbatim
+
+```
+try_new_steps + seq_sum(call_steps, n)
+    <= (C_WORK as nat) * (b.len() + r + nn + p) + (C_FIXED as nat)
+```
+
+  from: the per-call postcondition shape `∀k<n: call_steps[k] ≤ per_call_bound(b,
+  frames[k])` (EXACTLY step 2's public-`try_next` postcondition `last_call_core()+
+  last_call_seg() ≤ pending_call_bound()`), `seq_sum(area_seq(doc), n) ≤ p`, and the
+  constructor charge `try_new_steps ≤ C_CALL·(|b|+R+N)+C_FIXED`. Internally it calls
+  `delta_sum_le_input` for `Σ delta ≤ |b|`, rewrites `per_call_bound(b, frames[k]) =
+  C_CALL·(delta[k]+area[k])` to meet `summed_work_bound`'s pointwise shape, and feeds
+  the capstone.
+
+**What this closes.** The abstract step-3 capstone assumed `Σ delta ≤ bl` and the
+per-call pointwise bound as hypotheses. Step 4 discharges the `Σ delta ≤ |b|`
+hypothesis against the actual `doc.frames` + the frozen `frame_transport_model`
+ordering chain (`linked`/`result`/`next_frame`), via the new reader-halts-at-fcTL
+lemma. The summed statement now reads over a real completed walk.
+
+**What remains (honest GAP, flagged).** `summed_work_bound_doc` still takes
+`call_steps` ABSTRACTLY with the per-call bound as hypothesis: it bounds whatever
+sequence of actual per-call recorded works a caller supplies, but does NOT itself
+construct that sequence from the iterator's ghost history. Wiring the ACTUAL
+per-call `work` advances into a `Seq<nat>` needs a ghost call trace on the iterator
+— deliberately NOT added, because the council Q-B ruling and the STOP triggers
+forbid a numeric total inside any wf_p predicate, and a ghost trace field threaded
+through `try_next` is a larger change than this step's scope. Likewise `p` is an
+abstract upper bound on `Σ A_k`; identifying it with the model's `P = Σ_{MFr} A_k`
+(THEOREMS.md:28) is a model-level step. Both are the same cross-module connective
+tissue step 3's LEDGER named; step 4 removes the `Σ delta` half of it.
+
+STOP-trigger guards, all respected: no stored numeric charge component in
+`FrameState::wf`/`iterator_wf`/`strict_iterator_wf` (png.rs/frame_state.rs
+untouched); C_CALL=1024 / C_WORK=2048 / C_FIXED=65536 read only; public `try_next`
+EXEC signature unchanged; no second input pass; no new concrete Doc/Frames field
+(only pure spec/proof fns + `Seq::new` spec fns in a sibling module); no frozen-text
+edit (THEOREMS read only); no rlimit/solver/vstd/RUST_MIN_STACK change (recorded
+run-332/333 command, default solver limits, num_threads=8 only). No proof holes:
+no assume/admit/external_body/assume_specification in added lines.
+`frame_transport_model.rs` byte-identical; only `frame_work_budget.rs` changed
+(+~150 lines, 5 proof fns + 4 spec fns). Evidence
+`direct-gate3-phaseE-step4-{host-0940,i686-0941}.json` sealed in `SHA256SUMS`.
+RUNLOG rows 940/941 (CREDIT); NO-CREDIT probe 939 (`--verify-module
+frame_work_budget`, 36/0) precedes them. No commit — the coordinator re-verifies,
+commits, pushes, and spawns the review.
