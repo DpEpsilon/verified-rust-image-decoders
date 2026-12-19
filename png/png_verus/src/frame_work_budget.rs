@@ -18,8 +18,33 @@ use vstd::prelude::*;
 use crate::layout_model as layout;
 #[cfg(verus_only)]
 use crate::model;
+#[cfg(verus_only)]
+use crate::frame_transport_model as transport;
+#[cfg(verus_only)]
+use crate::walk_model::Frame;
 
 verus! {
+
+/// The fcTL-anchored per-call span Δ_n charged to frame n's inflate: the bytes
+/// from the frame's control offset (its fcTL chunk) up to where its data reader
+/// halts. Equals `38 + (reader_stop − frame_start)` since the fcTL chunk is 38
+/// bytes (`frame_start_offset`), hence ≥ 38 whenever the site is valid. This is
+/// the span `per_call_image_fits` consumes as `delta`; the +38 slack absorbs the
+/// per-call fixed inflate/segment cost with no `C_FIXED` charge.
+pub open spec fn per_call_delta(b: Seq<u8>, frame: Frame) -> nat {
+    (reader_stop(b, transport::frame_start(b, frame), true) - frame.control_offset) as nat
+}
+
+/// The canonical T12 per-call work budget for frame n: `C_CALL·(Δ_n + A_n)`,
+/// with A_n = width·height the frame's pixel area. This is the amount the
+/// iterator's fresh per-call `work::Work` counter is allowed to advance; the
+/// iterator records its actual advance into the erased `last_call_core/seg`
+/// observation and the chain proves it stays under this bound on the decode
+/// (success and format-error) paths. No per-call `C_FIXED`: `per_call_delta`'s
+/// ≥38 fcTL slack absorbs the fixed inflate/segment cost (see `fixed_absorbed`).
+pub open spec fn per_call_bound(b: Seq<u8>, frame: Frame) -> nat {
+    (crate::work::C_CALL as nat) * (per_call_delta(b, frame) + (frame.width as nat) * (frame.height as nat))
+}
 
 /// Every filter row that `filter_rows` counts sits in a *nonempty* Adam7 pass
 /// (`cols(w,k) > 0`), and a nonempty pass contributes `cols(w,k)·rows(h,k) ≥

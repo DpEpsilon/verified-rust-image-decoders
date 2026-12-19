@@ -2463,3 +2463,77 @@ last_call_seg = work.steps() ≤ C_CALL·(Δ_n + A_n)` lands in `next_logged`/
 `try_next`'s ensures beside the existing zero-work conjuncts.
 Step 3 (R3 P/G `try_new` charge; σ_n sum via `gap_sum_bounded` with the
 cursor-vs-Δ_n caveat) remains unstarted.
+
+## M6 T12 GATE 3 Phase E — step-2 per-call bound forwarded to `try_next` (host run 930 / i686 run 931, both 7448/0, accepted=True)
+
+Baseline `88fddd7`. The step-2 per-call work bound now reaches the public
+iterator boundary: `try_next` carries, on both the decode-success and
+format-error paths, the machine-checked postcondition
+
+```
+(r = Ok(Some(_)) ∨ r = Err(Format(_))) ∧ old(self).frame_index() = Some(n)
+  ⟹ final(self).last_call_core() + final(self).last_call_seg()
+        ≤ C_CALL·(Δ_n + A_n)
+```
+
+with `Δ_n = reader_stop(b, frame_start(b, frame_n), true) − frame_n.control_offset`
+(the fcTL-anchored input span, ≥38) and `A_n = frame_n.width·frame_n.height`
+(`per_call_bound`/`per_call_delta`, `frame_work_budget.rs`). The sum
+`last_call_core + last_call_seg` is the whole advance of the fresh per-call
+`work::Work` counter (it entered at 0), so this is the real counted work, not a
+reserved budget. The Ok(None)/OutOfMemory/done/fused/single-still calls keep their
+existing `last_call_core = last_call_seg = 0` conjuncts; the new bound rides a
+separate ensures beside them, outside every wf_p predicate. Public `try_next` EXEC
+signature unchanged — the bound is stated through two new public closed ghost
+accessors `frame_index()` and `pending_call_bound()` so the opaque `Frames` fields
+stay out of the public interface.
+
+Both targets green, source/bindings unchanged across each run, pins and solver
+limits unchanged. Evidence
+`direct-gate3-phaseE-step2trynext-{host-0930,i686-0931}.json` sealed in
+`SHA256SUMS`. RUNLOG rows 930/931 (NO-CREDIT `--verify-module png` probes 924–929
+precede them). No commit.
+
+The three bridges the previous entry flagged, all landed:
+
+- **(a) reader lemma** `DataReader::reader_span_facts` (`reader.rs`): for a
+  true-fdat frame reader with `wf()`, `concat() = reader_bytes(bytes, start_pos,
+  true)` and `seg_count() = reader_count(bytes, start_pos, true)`, from the closed
+  `state_wf` specialised by a new closed accessor `is_fdat()`. `at`/`new_fdat`/
+  `for_frame` additionally ensure `is_fdat()` (structural, no numeric content).
+- **(b) `FrameJob::wf` conjunct** (`frame_state.rs`): the `Some(reader)` branch
+  gains `reader.is_fdat()`. Non-numeric and structural; discharged at construction
+  in `select` from `for_frame`'s ensures. It re-gates only the selector; it is NOT
+  a wf_p-carrying predicate (`FrameState::wf`/`iterator_wf`/`strict_iterator_wf`
+  reference none of `is_fdat`/`last_call_core`/`last_call_seg`), and it adds no
+  numeric charge.
+- **(c)** `frame_start = control_offset + 38` via `frame_transport_model::
+  frame_start_offset` (needs `valid_site`, obtained from `job.wf → resume.wf →
+  source_document → result`, then `select_frame`). `reader_span` then gives
+  `z ≤ reader_stop − frame_start = Δ_n − 38 ≤ Δ_n` and `12·seg_count ≤ Δ_n − 38 ≤
+  Δ_n` with `Δ_n ≥ 38`, exactly `per_call_image_fits`'s hypotheses.
+
+`draw_selected`'s decode branch discharges `per_call_image_fits` (the only scope
+where `src` is live) and `control_fields` converts the image's `w·h` to the
+modeled `frame.width·frame.height`; the reuse branch leaves `work` untouched so the
+inequality holds trivially (RHS ≥ 0). The delta then forwards unchanged up
+`finish_job → finish_iteration` (neither `dispose_and_save` nor `commit_source`
+touches `work`), and `completed_selected` records it at the success and
+`Err(Format)` sites — `last_call_core/seg = work.core_steps@/seg_steps@`, whose sum
+is `work.steps()`, bounded because the counter entered at 0 (new `requires
+old(work).core_steps@ = seg_steps@ = 0`, supplied by `selected_logged`). The bound
+rides through `selected_logged → next_logged → try_next` keyed on the pending frame
+index. `frame_work_budget.rs` gains only `per_call_delta`/`per_call_bound` (and the
+`frame_transport_model`/`walk_model::Frame` imports); `frame_transport_model.rs`
+is byte-identical. No proof holes, no frozen-text edit, no constant change, no
+public EXEC signature change, no second input pass, no rlimit/solver change.
+
+**Claimed: the T12 per-call numeric bound is machine-checked for iterator calls**
+on every path — zero-work on Ok(None)/OOM/done/fused/single-still, and
+`C_CALL·(Δ_n + A_n)` on decode-success and format-error. This is the per-call
+half. Canvas/disposal/normalization work is slack (recorded only into the
+`activity` ghost trace, never into `work`), so the counted `work` delta is exactly
+the image inflate + selector span; the bound has headroom for the uncounted canvas
+cost. Step 3 — the R3 P/G `try_new` prefix/gap charge and the σ_n sum over the call
+sequence via `gap_sum_bounded` (with the cursor-vs-Δ_n caveat) — remains unstarted;
+the summation core is committed but not yet wired to the per-call postcondition.

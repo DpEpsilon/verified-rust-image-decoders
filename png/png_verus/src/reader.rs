@@ -73,6 +73,21 @@ impl<'a> DataReader<'a> {
     pub closed spec fn preserves_noncursor(self,before: Self) -> bool {
         self.b==before.b && self.start==before.start && self.fdat==before.fdat
     }
+    /// Spec view of the reader's fdAT/IDAT source mode. A frame reader (fdAT)
+    /// has `is_fdat()`; the default/IDAT reader does not. Structural, not a
+    /// numeric observation — it records which `model::reader_*` family the
+    /// reader's `concat`/`seg_count` follow.
+    pub(crate) closed spec fn is_fdat(&self) -> bool { self.fdat }
+    /// Phase E (T12) bridge (a): a frame reader's drained bytes and segment
+    /// count are exactly the fdAT-mode model `reader_bytes`/`reader_count` at
+    /// its start cursor. Derived from the closed `state_wf` (wf ==> state_wf),
+    /// specialised to `fdat == true` by `is_fdat()`. `draw_selected` feeds these
+    /// into `frame_work_budget::reader_span` to get the Δ_n span relations.
+    pub(crate) proof fn reader_span_facts(&self)
+        requires self.wf(), self.is_fdat(),
+        ensures self.concat() == reader_bytes(self.bytes(), self.start_pos(), true),
+            self.seg_count() == reader_count(self.bytes(), self.start_pos(), true),
+    { assert(self.state_wf()); }
     pub(crate) proof fn frame_covers_noncursor(before: Self,after: Self)
         requires after.source_frame()==before.source_frame(),
         ensures after.preserves_noncursor(before),
@@ -90,6 +105,7 @@ impl<'a> DataReader<'a> {
             r.concat() == reader_bytes(b@, start as nat, fdat),
             r.seg_count()==reader_count(b@,start as nat,fdat),
             r.seg_count() == reader_count(b@, start as nat, fdat),
+            r.is_fdat() == fdat,
             12 * r.seg_count() <= b.len(),
     {
         proof { model::reader_shape(b@, start as nat, fdat); }
@@ -134,7 +150,7 @@ impl<'a> DataReader<'a> {
         ensures r.wf(),r.pos()==0,r.seg_steps()==0,r.core_steps()==0,r.seg_index()==0,r.advance_rank()==0,
             r.start_pos()==start as nat,r.bytes()==b@,
             crate::document_model::frame_stream(b@,doc.view(),index as nat)==Some(r.concat()),
-            r.seg_count()==reader_count(b@,start as nat,true),12*r.seg_count()<=b.len(),
+            r.seg_count()==reader_count(b@,start as nat,true),12*r.seg_count()<=b.len(),r.is_fdat(),
             match doc.frame_ranges@[index as int].source {Source::Idat=>false,Source::Fdat(ranges)=>r.seg_count()>=ranges.len()},
     {
         proof {
@@ -153,6 +169,7 @@ impl<'a> DataReader<'a> {
             r.seg_index()==0,r.advance_rank()==0,r.start_pos()==start as nat,r.bytes()==b@,
             r.concat() == reader_bytes(b@, start as nat, true),
             r.seg_count()==reader_count(b@,start as nat,true),
+            r.is_fdat(),
             12 * r.seg_count() <= b.len(),
     { Self::at(b, start, true) }
 

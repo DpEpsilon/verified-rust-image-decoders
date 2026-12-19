@@ -1182,6 +1182,20 @@ impl<'a> Frames<'a> {
     pub closed spec fn last_call_core(&self) -> nat {self.last_call_core@}
     pub closed spec fn last_call_seg(&self) -> nat {self.last_call_seg@}
     pub closed spec fn previous_control(&self) -> Option<((u32,u32,u32,u32),u8)> {self.state.previous()}
+    /// Public view of the pending frame index (the frame a `try_next` call will
+    /// produce), so the per-call work bound can be stated in `try_next`'s ensures
+    /// without exposing the private `FrameState::index`.
+    pub closed spec fn frame_index(&self) -> Option<nat> {self.state.index()}
+    /// The T12 per-call work budget C_CALL*(Delta_n + A_n) for the pending frame
+    /// n = `frame_index()`. A public closed accessor so `try_next`'s ensures can
+    /// bound the erased `last_call_core/seg` observation without referencing the
+    /// opaque `Frames` fields in the public interface. Zero when no frame pends.
+    pub closed spec fn pending_call_bound(&self) -> nat {
+        match self.state.index() {
+            Some(k)=>crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[k as int]),
+            None=>0,
+        }
+    }
     closed spec fn pixel_conditions(&self) -> bool {
         canvas_model::wf(self.b@,self.doc.view(),self.pol,self.pixel_history@)
         && self.pixel_history@.after.len()==self.history@.returned
@@ -2024,6 +2038,14 @@ impl<'a> Frames<'a> {
             matches!(r,Ok(None)) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            // Phase E (T12): the machine-checked per-call numeric work bound at
+            // the public iterator boundary. A produced animation frame n costs
+            // at most C_CALL*(Delta_n + A_n) of counted work (Delta_n the
+            // fcTL-anchored input span, A_n = width*height); Ok(None)/OOM/done
+            // calls cost zero (clauses above). The public EXEC signature is
+            // unchanged: this is an added ensures over the erased observation.
+            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) && old(self).frame_index().is_some() ==>
+                final(self).last_call_core()+final(self).last_call_seg() <= old(self).pending_call_bound(),
     {
         self.next_logged()
     }
@@ -2169,6 +2191,12 @@ impl<'a> Frames<'a> {
                 crate::frame_transport_model::next_frame(old(self).b@,(*final(out_boundary)) as nat)
                 ==crate::frame_transport_model::next_frame(old(self).b@,
                     crate::frame_transport_model::frame_start(old(self).b@,old(self).doc.frame_ranges@[job.index as int])),
+            // Phase E (T12) rung 2: the fresh per-call work counter advances by
+            // at most C_CALL*(Delta_n + A_n) on EVERY path (reuse leaves it
+            // untouched; the decode/format-error path discharges it through
+            // per_call_image_fits). Delta_n is the fcTL-anchored span, A_n = w*h.
+            final(work).steps() <= old(work).steps()
+                + crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
     {
         hide(raster::data);hide(raster::completed);hide(raster::inflated);
         hide(Doc::wf);hide(crate::document_model::frame_stream);
@@ -2193,7 +2221,37 @@ impl<'a> Frames<'a> {
                     let mut sink=Sink::canvas(&mut self.canvas,w,f.x,f.y,f.w,f.h,f.blend==1);
                     proof {crate::layout_model::raw_dimensions(self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
                         f.w as nat,f.h as nat,w as nat,h as nat);}
+                    let ghost w0=*work;
                     let decoded=decode_frame_image(&self.doc,self.b,&mut src,&mut self.raw,f.w,f.h,&self.pol,&mut fev,&mut sink,Tracked(activity),work);
+                    proof {
+                        // Phase E rung 2 discharge: turn decode_frame_image's
+                        // image_bound into the per-call C_CALL*(Delta_n+A_n)
+                        // bound. The frame reader `src` is live only here.
+                        let frame=self.doc.frame_ranges@[job.index as int];
+                        crate::frame_state::source_result(self.b@,self.doc);
+                        crate::frame_transport_model::select_frame(self.b@,self.doc.view(),
+                            crate::frame_transport_model::header_end(self.b@),job.index as nat);
+                        crate::frame_transport_model::frame_start_offset(self.b@,frame);
+                        let fs=crate::frame_transport_model::frame_start(self.b@,frame);
+                        src0.reader_span_facts();
+                        crate::frame_work_budget::reader_span(self.b@,fs,true);
+                        let rs=crate::frame_work_budget::reader_stop(self.b@,fs,true);
+                        let delta=crate::frame_work_budget::per_call_delta(self.b@,frame);
+                        assert(fs==frame.control_offset+38);
+                        assert(fs<=self.b@.len());
+                        assert(delta==(rs-frame.control_offset) as nat);
+                        assert(rs>=fs);
+                        assert(delta>=38);
+                        assert(src0.concat().len()<=delta);
+                        assert(12*src0.seg_count()<=delta);
+                        assert(crate::layout_model::bits(self.doc.ihdr.view())<=64);
+                        assert(self.doc.ihdr.interlace<=1);
+                        crate::frame_work_budget::per_call_image_fits(w0,*work,
+                            self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
+                            f.w as nat,f.h as nat,src0.concat().len(),src0.seg_count(),delta);
+                        // A_n: control dimensions equal the modeled frame's.
+                        crate::frame_transport_model::control_fields(frame,f.view());
+                    }
                     proof {assert(iterdata::frame_data(self.b@,self.doc.view(),self.pol,job.index as nat)==Some(decoded));}
                     let ghost after=sink.pixels();
                     sink.finish();
@@ -2246,6 +2304,11 @@ impl<'a> Frames<'a> {
                     previous_regions(job.previous),old(self).snapshot@,old(self).canvas@,final(self).canvas@,job.reader.is_none()),
                 None=>false,
             },
+            // Phase E (T12) rung 3: forward draw_selected's per-call work bound.
+            // dispose_and_save/commit_source do not touch `work`, so the counter
+            // delta over finish_job equals draw_selected's.
+            final(work).steps() <= old(work).steps()
+                + crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
     {
         hide(Doc::wf);hide(crate::frame_transport_model::control_record);
         proof {job.storage_context(self.b@,self.doc);}
@@ -2305,6 +2368,9 @@ impl<'a> Frames<'a> {
                     previous_regions(job.previous),old(self).snapshot@,old(self).canvas@,final(self).canvas@,job.reader.is_none()),
                 None=>false,
             },
+            // Phase E (T12) rung 4: forward finish_job's per-call work bound.
+            final(work).steps() <= old(work).steps()
+                + crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
     {
         self.finish_job(job,Tracked(activity),work)
     }
@@ -2365,6 +2431,12 @@ impl<'a> Frames<'a> {
             // decode and never touches the fresh per-call `work` counter, so its
             // recorded delta is zero — below C_CALL*(Delta_n+A_n+A_{n-1}+N).
             matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            // Phase E (T12) rung 6: carry the completed-selection per-call bound.
+            // The OOM branch returns before any decode (covered by the zero-work
+            // clause above); every other outcome flows through completed_selected.
+            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) ==>
+                final(self).last_call_core()+final(self).last_call_seg()
+                    <= crate::frame_work_budget::per_call_bound(prior_receiver.b@,prior_receiver.doc.frame_ranges@[job.index as int]),
     {
         hide(Frames::buffers_wf);hide(Frames::allocation_wf);
         hide(iterdata::is_saved_at);hide(iterdata::prefix);hide(iterdata::frame_ok);hide(raster::document_data);
@@ -2437,6 +2509,7 @@ impl<'a> Frames<'a> {
             old(self).restores_previous(job.previous),crate::frame_state::previous_needs_saved(job.previous) || job.effective_dispose==2 ==> old(self).saved.is_some(),
             old(self).saved.is_some()==crate::frame_transport_model::saved_before(old(self).doc.frame_ranges@,job.index as nat+1),
             job.reader.is_none() ==> old(self).initial_pixels(),
+            old(work).core_steps@==0,old(work).seg_steps@==0,
         ensures prior_receiver.model_policy()==STRICT ==> crate::frame_equivalence::Prog_ITER_native(prior_receiver.model_input(),prior_receiver.model_document(),prior_receiver.history_view(),r,final(self).log_view()),
             final(self).strict_events_wf(),
             prior_receiver.model_policy()==STRICT ==> match r {Ok(Some(view))=>!view.is_recovered(),_=>true},
@@ -2482,6 +2555,13 @@ impl<'a> Frames<'a> {
             // was already taken in `selected_logged`). Lets the caller discharge
             // its OOM-is-zero-work postcondition on this branch.
             r.is_err() ==> matches!(r,Err(TryError::Format(_))),
+            // Phase E (T12) rung 5: record the real per-call bound. The fresh
+            // counter entered at 0 and finish_iteration advanced it by at most
+            // per_call_bound; last_call_core/seg capture its final core/seg
+            // split, so their sum is the whole advance, under per_call_bound.
+            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) ==>
+                final(self).last_call_core()+final(self).last_call_seg()
+                    <= crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
     {
         hide(Frames::buffers_wf);hide(Frames::allocation_wf);hide(iterdata::result_eq);
         hide(iterdata::is_saved_at);hide(iterdata::prefix);hide(iterdata::frame_ok);hide(raster::document_data);
@@ -2497,6 +2577,9 @@ impl<'a> Frames<'a> {
         }
                 let painted=self.finish_iteration(job,Tracked(activity),work);
                 proof {iterdata::result_context(self.b@,self.doc.view(),self.pol,job.index as nat,painted);}
+                // Phase E rung 5: the fresh counter started at 0, so its final
+                // step total is bounded by the per-call budget.
+                proof {assert(work.steps()<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[job.index as int]));}
                 let fev=match painted {Ok(ev)=>ev,Err(e)=>{
                     let ghost fault=e.arrow_Format_0();
                     let ghost next_history=iterdata::History {calls:prior_history.calls+1,returned:prior_history.returned,phase:iterdata::Phase::Format(fault)};
@@ -2506,7 +2589,8 @@ impl<'a> Frames<'a> {
                     self.history=Ghost(next_history);Frames::history_preserves_state(before_history_update,*self);Frames::compose_call(prior_receiver,*self,iterdata::Call::Format(fault));Frames::pixels_idle(prior_receiver,*self);self.bind_strict();
                     self.complete_call(prior_receiver,crate::frame_equivalence::Call::Format(fault));
                 }
-                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);}
+                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);
+                    assert(self.last_call_core@+self.last_call_seg@<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[job.index as int]));}
                 return Err(e);
                 }};
                 proof {
@@ -2531,7 +2615,8 @@ impl<'a> Frames<'a> {
                     self.complete_call(prior_receiver,crate::frame_equivalence::Call::Frame(crate::frame_model::Frame {
                         rgba:self.canvas@,rect:composite::rect(f.x,f.y,f.w,f.h),delay:Some((f.delay_num,f.delay_den)),dispose:f.dispose,blend:f.blend}));
                 }
-                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);}
+                proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);
+                    assert(self.last_call_core@+self.last_call_seg@<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[job.index as int]));}
                 Ok(Some(FrameView {rgba:&self.canvas,rect:(f.x,f.y,f.w,f.h),delay:Some((f.delay_num,f.delay_den)),
                     dispose:f.dispose,blend:f.blend,recovered:fev.any(),events:fev}))
     }
@@ -2688,6 +2773,13 @@ impl<'a> Frames<'a> {
             matches!(r,Ok(None)) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            // Phase E (T12) rung 7: the per-call numeric work bound reaches the
+            // iterator entry. For a produced animation frame (state.index() =
+            // Some(n)) on the decode or format-error path, the call's recorded
+            // work (last_call_core+seg) is at most C_CALL*(Delta_n + A_n). Done
+            // and fused calls carry the zero-work clauses above.
+            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) && old(self).frame_index().is_some() ==>
+                final(self).last_call_core()+final(self).last_call_seg() <= old(self).pending_call_bound(),
     {
         let ghost prior_receiver=*self;
         let tracked mut activity=crate::frame_activity::Trace::new();
@@ -2698,7 +2790,13 @@ impl<'a> Frames<'a> {
         match self.begin_source_observed(Tracked(&mut activity)) {
             Step::Done=>self.terminal_logged(false,Tracked(&mut activity),Ghost(prior_receiver),&mut work),
             Step::Single=>self.terminal_logged(true,Tracked(&mut activity),Ghost(prior_receiver),&mut work),
-            Step::Frame(job)=>self.selected_logged(job,Tracked(&mut activity),Ghost(prior_receiver),&mut work),
+            Step::Frame(job)=>{
+                // The produced frame's index is the entry state's index, so
+                // selected_logged's job.index bound is next_logged's state.index()
+                // bound.
+                proof {assert(prior_receiver.frame_index()==Some(job.index as nat));}
+                self.selected_logged(job,Tracked(&mut activity),Ghost(prior_receiver),&mut work)
+            },
         }
     }
 

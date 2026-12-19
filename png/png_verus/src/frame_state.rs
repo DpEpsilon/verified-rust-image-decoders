@@ -369,7 +369,7 @@ impl<'a> FrameJob<'a> {
             Some(reader)=>!(self.index==0 && doc.info.default_is_frame)
                 && reader.wf() && reader.pos()==0 && reader.seg_steps()==0 && reader.core_steps()==0
                 && reader.start_pos()==transport::frame_start(b,doc.frame_ranges@[self.index as int])
-                && reader.bytes()==b
+                && reader.bytes()==b && reader.is_fdat()
                 && m::frame_stream(b,doc.view(),self.index as nat)==Some(reader.concat()),
         }
     }
