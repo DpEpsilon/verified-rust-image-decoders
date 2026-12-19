@@ -2881,3 +2881,182 @@ Full host run **946** (7464 verified, 0 errors, accepted=True, 1119.50s) then i6
 frame_work_budget`, 39/0) precedes them. Evidence
 `direct-gate3-phaseE-step5fix-{host-0946,i686-0947}.json` sealed in `SHA256SUMS`. No
 commit — the coordinator re-verifies, commits, pushes, and re-reviews.
+
+## M6 T12 GATE 3 Phase E — gap (b) CLOSED: the summed work bound tied to the FROZEN P (host run 951 / i686 run 952, both 7469/0, accepted=True) [SUPERSEDED — see the gap-(b) FIX below; this entry's exact-P claim was UNQUALIFIED and FALSE: it skipped MFr's constructor gate, so `frozen_p > P` on a structurally-valid APNG with a corrupt default IDAT. Also the "no stream extracted, nothing inflated" None rationale here is wrong — inflate can return OutsideDomain AFTER extraction.]
+
+Baseline `cd3bc8d`. The step-5-fix left gap (b) OPEN: `summed_work_bound_frames`
+states the summed bound with `area_total(doc) = Σ over ALL doc.frames of w_k·h_k`,
+which is NOT `≤` the frozen `P = Σ A_k over the frames MFr inflates` (THEOREMS.md:28)
+— an animated stream with a mid-stream frame-data error records later frames in
+`doc.frames` (hence in `area_total`) that `MFr` never inflates. This session closes
+it: there is now a Verus definition of `P`, a proof it is the structural
+MFr-inflated sum, and a summed capstone with the EXACT frozen RHS. Internal closure,
+no STOP trigger crossed.
+
+Seven purely additive items in the sibling module `frame_work_budget.rs` (nothing
+imports it — zero blast radius), plus two `use` lines (`iterator_data_model as idm`,
+`policy::Policy`). `frame_transport_model.rs` byte-identical; `+187` lines, all in
+`frame_work_budget.rs`.
+
+- `reached_from(b, doc, p, start)` / `reached_count(b, doc, p)` — MFr's
+  inflated-frame count read off `iterator_data_model::suffix`: the success prefix
+  `suffix(start).frames` PLUS one when the walk stopped on an attempted failing frame
+  (`End::Format`). An `End::OutsideDomain` stop (`None`: no stream extracted, nothing
+  inflated) and an `End::Iend` stop add nothing. `reached_count = reached_from(..,0)`.
+- `frozen_p(b, doc, p)` — the Verus `P = seq_sum(area_seq(doc), reached_count)`:
+  THEOREMS.md:28's `Σ_{k < reached} A_k`.
+- `p_inflated_from(b, doc, p, start)` — `Σ A_k over frames MFr inflates` written as
+  the `suffix`-mirroring recursion itself (add `A_k` across `Some(Ok)` success frames
+  and the one `Some(Err)` attempted frame; stop at `None`/past `count`). The faithful
+  form of THEOREMS.md:28, read directly off the model.
+- `reached_le_count` — `reached ≤ count(doc)` (success prefix `≤ count` by
+  `summary_bounds`; an attempted failing frame sits strictly below `count`, so `+1`
+  stays `≤ count`). Keeps the length-`reached` prefix of `area_seq`/`per_call_bound_seq`
+  in bounds.
+- `p_struct_prefix` (the real obligation) — suffix-mirroring induction proving
+  `seq_sum(area_seq, reached_from(start)) == seq_sum(area_seq, start) +
+  p_inflated_from(start)`; and `p_correspondence` instantiates it at `start=0` to give
+  `frozen_p == p_inflated_from(0)`. This is the tie from the prefix-sum `P` to the
+  model's inflated-frame sum — not prose, a discharged Verus obligation.
+- `summed_work_bound_frames_p(b, doc, root, p, r, nn, try_new_steps)` — the capstone.
+  Ensures verbatim
+
+```
+try_new_steps + seq_sum(per_call_bound_seq(b, doc), reached_count(b, doc, p))
+    <= (C_WORK as nat) * (b.len() + r + nn + frozen_p(b, doc, p)) + (C_FIXED as nat)
+```
+
+  from `transport::result(b, doc, root)`, `doc.actl.is_some()`, and the constructor
+  charge `try_new_steps ≤ C_CALL·(|b|+R+N)+C_FIXED`. It is `summed_work_bound_frames`
+  with `n = reached_count` and `p = frozen_p`: the `Σ area ≤ p` hypothesis of
+  `summed_work_bound_doc` now holds with EQUALITY (`frozen_p` IS
+  `seq_sum(area_seq, reached_count)`), not the over-counting `area_total`.
+
+**Why the LHS sums only to `reached`.** The frames recorded after `reached` have
+fused, zero-cost calls (THEOREMS.md:123, "A_n = 0 for a frame not reached and fused
+calls cost 0, so they drop from both the work sum and P"); a fused call records 0
+actual steps, so the actual total over the whole call sequence equals the total over
+the `reached` prefix, which this budget over `reached` bounds. Dropping them from
+both the work sum and `P` is exactly the frozen statement's own reduction.
+
+**Scope and honesty.** The capstone is scoped to the ANIMATED case
+(`doc.actl.is_some()`), where `count(doc) == |doc.frames|` so MFr's frame indices are
+exactly `area_seq`/`per_call_bound_seq`'s indices — and where gap (b) lives (the
+counterexample is an animated stream). A non-animated stream's single default frame
+carries area N on the constructor `nn = N` term, with no `per_call_bound_seq` entry
+(unchanged from step 5). The pre-existing `summed_work_bound_frames` (the true
+`area_total` BUDGET bound) is kept unchanged alongside — no false claim removed or
+added; the new lemma is the exact-`P` form. No `area_total ≤ P` claim is made
+anywhere; the exact form sums over `reached` instead.
+
+**No council ambiguity surfaced.** Matching THEOREMS.md:28 to the model's
+reachability is unambiguous: the `Some(Err)` attempted failing frame IS inflated (its
+zlib stream was fed to inflate) and is counted (task-directed); a `None`
+(`End::OutsideDomain`) frame has no extracted stream, so nothing is inflated and it is
+not counted — and `OutsideDomain` is the not-a-reachable-domain marker (THEOREMS.md:32),
+never a public terminal in T-ITER. No genuine option split to escalate.
+
+STOP-trigger guards, all respected: no stored numeric charge/total in
+`FrameState::wf`/`iterator_wf`/`strict_iterator_wf` (png.rs/frame_state.rs untouched);
+C_CALL=1024 / C_WORK=2048 / C_FIXED=65536 read only; public `try_next` EXEC signature
+unchanged; no second input pass; no new concrete Doc/Frames field (pure spec/proof fns
+in a sibling module); no frozen-text edit (THEOREMS/ERRATA/REVIEW/*-frozen/QUESTIONS
+read only); no rlimit/solver-option/vstd/RUST_MIN_STACK change (default solver limits,
+`--num-threads 8` only). No proof holes: no assume/admit/external_body/
+assume_specification in added lines. The prior worker's "internal, sibling-module, no
+wf_p touch" assessment held.
+
+NO-CREDIT probe 950 (`--verify-module frame_work_budget`, 44/0, up from 39) precedes
+the gates. Full host run **951** (7469 verified, 0 errors, accepted=True, 1112.83s)
+then i686 run **952** (7469 verified, 0 errors, accepted=True, 1146.89s), both
+`--stack-mib 256 --num-threads 8 --timeout-seconds 1500`; crate-wide 7464→7469 (+5
+verified: `reached_le_count`, `p_struct_prefix`, `p_correspondence`,
+`summed_work_bound_frames_p`, and the induction's base). `source_unchanged=True`,
+`bindings_unchanged=True` both targets. Evidence
+`direct-gate3-phaseE-gapb-{host-0951,i686-0952}.json` sealed in `SHA256SUMS`. No
+commit — the coordinator re-verifies, commits, pushes, and re-reviews.
+
+## M6 T12 GATE 3 Phase E — gap (b) FIX: the exact-P summed bound narrowed to the SUCCESSFUL-CONSTRUCTOR ANIMATED domain; constructor-failure accounted separately (host run 954 / i686 run 955, both 7472/0, accepted=True)
+
+Baseline `cd3bc8d`. This supersedes the "gap (b) CLOSED" entry above, which an
+adversarial review flagged (HIGH, confirmed, pre-commit — the SECOND HIGH overclaim
+in this P-formalization after `area_total ≤ P`). Nothing committed; the fix lands the
+HONEST narrowed version green.
+
+**The overclaim.** `summed_work_bound_frames_p` claimed the EXACT frozen `P =
+Σ A_k over the frames MFr inflates` (THEOREMS.md:28) on its RHS from only
+`transport::result(b, doc, root)` and `doc.actl.is_some()`. Those skip MFr's
+CONSTRUCTOR GATE. `frozen_p`/`reached_count` are read off `iterator_data_model::suffix`,
+which walks the fdAT frames from index 0 and never consults the default-image (IDAT)
+success. But MFr inflates a frame's data only after the gate succeeds: `MFr_data_p`
+(iterator_data_model:294-307) returns `ConstructorError` on a walk error or a
+default-image `Some(Err)`, and `OutsideDomain` on a default-image `None`, BEFORE
+entering `suffix`. So on a structurally-valid APNG with a CORRUPT DEFAULT IDAT and
+valid fdAT frames, MFr inflates no animation frame (real `P = 0`) while `frozen_p > 0`:
+the budget inequality stayed true but the unqualified exact-P LABEL was false.
+
+**The fix (review's prescription, all in the sibling module `frame_work_budget.rs`;
+`frame_transport_model.rs` byte-identical; `iterator_data_model.rs` untouched —
+additions only, zero edits to existing lemmas).**
+
+- `summed_work_bound_frames_p` now additionally REQUIRES `idm::from_walk(b, doc, p)`
+  AND `idm::default_success(b, doc, p)` — the constructor gate. The ensures (the
+  budget inequality with RHS `frozen_p`) is unchanged; the preconditions confine the
+  lemma to the domain where `frozen_p` genuinely IS the frozen `P`. Its docstring and
+  the step-5-fix module header are rewritten to say so.
+- New `frozen_p_is_mfr_inflated(b, doc, p)` — the correspondence. Under
+  `from_walk ∧ default_success ∧ actl.is_some()`, `idm::canonical_saved_at`
+  (iterator_data_model:317-324) gives `MFr_data_p(b, p) == Frames(MFr_data(b, doc, p))`
+  with `MFr_data = suffix(0)`, so the frames MFr inflates are exactly those
+  `reached_count` counts; `p_correspondence` makes `frozen_p = p_inflated_from(0)` the
+  area over them. This is the MECHANIZED tie of `frozen_p` to MFr through the existing
+  bridge, not prose.
+- New `summed_work_bound_constructor_failure(b, r, nn, try_new_steps)` — the
+  CONSTRUCTOR-ONLY inequality (not a new proof of failure classification). It proves
+  arithmetic only: the whole public cost is the constructor charge
+  `steps(try_new) ≤ C_CALL·(|b|+R+N)+C_FIXED`, which fits `C_WORK·(|b|+R+N)+C_FIXED`
+  since `C_CALL ≤ C_WORK = 2·C_CALL` — a STRONGER bound with the nonnegative `P` term
+  omitted, so it holds regardless of P's interpretation. The failure branches already
+  do not enter the frame walk: `iterator_data_model::constructor_projection` (idm:507-519,
+  already exported) mechanizes that `MFr_data_p` on a walk error / default-IDAT failure
+  does not reach `suffix`, so no animation-frame call runs; the animation-frame capstone
+  is simply not claimed in this domain.
+- The wrong `None` rationale is corrected everywhere (module header,
+  `p_inflated_from`, and the superseded entry's note): `frame_data = None` is
+  EITHER no stream extracted (`frame_stream` = None) OR inflate reporting
+  `OutsideDomain` on an EXTRACTED stream (`raster_model::data`:136-143,
+  `InflateStatus::OutsideDomain` arm). Either way the frame yields no modeled
+  success-or-error, so it is not among MFr's inflated frames and adds nothing to `P`;
+  `OutsideDomain` is the not-a-reachable-domain marker (THEOREMS.md:32), never a
+  public terminal in T-ITER. The conclusion (adds nothing to `P`) is unchanged; only
+  the "could not even be extracted" reason was false.
+
+**Scope, honest.** The exact-`P` summed bound covers ONLY the SUCCESSFUL-CONSTRUCTOR
+ANIMATED domain (`from_walk ∧ default_success ∧ actl.is_some()`). The
+constructor-failure domain is bounded by the constructor charge (`P = 0`, above). The
+empty-acTL stream is the degenerate sub-case (`reached_count = 0`, `frozen_p = 0`,
+empty sum). The NON-ANIMATED `Step::Single` call (`actl.is_none()`) is OPEN/out of
+scope: it reuses the constructor canvas via `Step::Single`, has `frame_index() == None`
+so step-2's per-call postcondition does not reach it, and its `A_0 = N` charge rides
+the constructor `nn = N` term — not a `per_call_bound_seq` entry. No `area_total ≤ P`
+claim is made anywhere. The general budget lemma `summed_work_bound_frames` (with
+`area_total`) is kept UNCHANGED.
+
+STOP-trigger guards, all respected: no stored numeric charge/total in
+`FrameState::wf`/`iterator_wf`/`strict_iterator_wf` (png.rs/frame_state.rs untouched);
+C_CALL=1024 / C_WORK=2048 / C_FIXED=65536 read only; public `try_next` EXEC signature
+unchanged; no second input pass; no new concrete Doc/Frames field (pure spec/proof fns
+in the sibling module); no frozen-text edit (THEOREMS/ERRATA/REVIEW/*-frozen/QUESTIONS
+read only); no rlimit/solver-option/vstd/RUST_MIN_STACK change (default solver limits,
+`--num-threads 8` only). No proof holes: no assume/admit/external_body/
+assume_specification in added lines.
+
+NO-CREDIT probe 953 (`--verify-module frame_work_budget`, 47/0, up from 44) precedes
+the gates. Full host run **954** (7472 verified, 0 errors, accepted=True, 1133.59s)
+then i686 run **955** (7472 verified, 0 errors, accepted=True, 1113.20s), both
+`--stack-mib 256 --num-threads 8 --timeout-seconds 1500`; crate-wide 7469→7472 (+3:
+`frozen_p_is_mfr_inflated`, `summed_work_bound_constructor_failure`, and the narrowed
+`summed_work_bound_frames_p`). `source_unchanged=True`, `bindings_unchanged=True`,
+`vstd_pins_unchanged=True` both targets. Evidence
+`direct-gate3-phaseE-gapb-fix-{host-0954,i686-0955}.json` sealed in `SHA256SUMS`. No
+commit — the coordinator re-verifies, commits, pushes, and re-reviews.

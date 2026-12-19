@@ -24,6 +24,10 @@ use crate::frame_transport_model as transport;
 use crate::walk_model::Frame;
 #[cfg(verus_only)]
 use crate::document_model as m;
+#[cfg(verus_only)]
+use crate::iterator_data_model as idm;
+#[cfg(verus_only)]
+use crate::policy::Policy;
 
 verus! {
 
@@ -870,6 +874,309 @@ pub proof fn summed_work_bound_frames(
         assert(call_steps[k] == per_call_bound(b, doc.frames[k]));
     }
     summed_work_bound_doc(b, doc, root, n, call_steps, r, nn, area_total(doc), try_new_steps);
+}
+
+// ----------------------------------------------------------------------------
+// Step 5 fix — gap (b): tie the area sum to the FROZEN P (THEOREMS.md:28), in the
+// SUCCESSFUL-CONSTRUCTOR ANIMATED domain only. The other MFr domains are accounted
+// separately below; no unqualified exact-P claim is made.
+//
+// THEOREMS.md:28 defines `P` as `Σ A_k over the frames whose data MFr inflates`.
+// MFr inflates a frame's data only AFTER its CONSTRUCTOR GATE succeeds: the walk
+// (`MWF_p`) completes AND the default image's data inflates (T10 precedence: the
+// default IDAT is decoded before any fdAT frame). `MFr_data_p` (iterator_data_model
+// lines 294-307) makes this explicit — a walk error, a default-image `Some(Err)` or
+// a default-image `None` all yield `ConstructorError`/`OutsideDomain` BEFORE the
+// `suffix` walk is entered, so MFr inflates NO animation frame and `P = 0`.
+//
+// Only once the gate succeeds does MFr enter `suffix(b, doc, p, 0)`
+// (`iterator_data_model` lines 26-38), its per-frame reachability: it recurses only
+// on `Some(Ok(_))`, so it inflates the success frames `0..f` AND the first frame `f`
+// whose data fails to inflate (`Some(Err)`: inflation was ATTEMPTED), then stops. A
+// `None` stop (`End::OutsideDomain`) ends the walk and the frames recorded after it
+// are NOT inflated. Hence, IN THE GATE-SUCCESS DOMAIN, the inflated-frame count is
+//     reached = suffix(0).frames + [suffix(0).end is Format]
+// and the frozen `P = Σ_{k < reached} A_k`. `area_total(doc)` (the sum over ALL
+// recorded `doc.frames`) over-counts this `P` by exactly the frames recorded after
+// the first data error — that is gap (b). Summing only over `reached` drops them,
+// matching THEOREMS.md:123's "A_n = 0 for a frame not reached and fused calls cost
+// 0, so they drop from both the work sum and P": a fused post-`reached` call
+// records 0 actual steps, so the actual total over the whole call sequence equals
+// the total over the `reached` prefix, which the summed BUDGET over `reached`
+// bounds.
+//
+// The CONSTRUCTOR GATE is why `reached_count`/`frozen_p`, which are read off
+// `suffix` and do NOT themselves consult the default-image success, equal the real
+// `P` ONLY in the gate-success domain. `suffix` walks the fdAT frames from index 0
+// regardless of the default image; so on a structurally-valid animated stream with a
+// CORRUPT DEFAULT IDAT and valid fdAT frames, `frozen_p > 0` while MFr's real `P = 0`
+// (it returned `ConstructorError`). The capstone below therefore REQUIRES
+// `idm::from_walk` AND `idm::default_success`; the correspondence
+// (`frozen_p_is_mfr_inflated`) ties `frozen_p` to MFr's inflated frames through the
+// `canonical_saved_at` bridge (iterator_data_model lines 317-324) only in that
+// domain. The constructor-failure domain is handled by
+// `summed_work_bound_constructor_failure`: `P = 0`, and the whole public cost is the
+// constructor charge `steps(try_new) ≤ C_CALL·(|b|+R+N)+C_FIXED` — no animation
+// capstone there.
+//
+// The `None`/`OutsideDomain` stop (THEOREMS.md:28 "frames whose data is inflated"):
+// `frame_data` is `None` either because no stream could be extracted
+// (`document_model::frame_stream` = None) OR because inflate itself reported
+// `OutsideDomain` on an extracted stream (`raster_model::data` lines 136-143, the
+// `InflateStatus::OutsideDomain` arm returns `None` AFTER extraction). Either way the
+// frame yields no modeled success-or-error, so it is not among MFr's inflated frames
+// and adds nothing to `P` — and `OutsideDomain` is the not-a-reachable-domain marker
+// (THEOREMS.md:32), never a public terminal in T-ITER. The earlier "no stream
+// extracted" rationale was wrong (extraction can precede an `OutsideDomain`); the
+// conclusion (adds nothing to `P`) is unchanged and unambiguous. No council ambiguity.
+//
+// Scope: the exact-P capstone covers the ANIMATED case (`doc.actl.is_some()`), where
+// `count(doc) == doc.frames.len()` so MFr's frame indices are exactly `area_seq`/
+// `per_call_bound_seq`'s indices, and where gap (b) lives (the counterexample is an
+// animated stream with a mid-stream data error), AND the constructor gate succeeds.
+// The empty-acTL stream (`actl.is_some()`, no frames) is the degenerate sub-case:
+// `reached_count = 0`, `frozen_p = 0`, empty call sum. A NON-ANIMATED stream's single
+// default frame carries area N on the constructor `nn = N` term, with no
+// `per_call_bound_seq` entry (its `Step::Single` call has `frame_index() == None`, so
+// step-2's per-call postcondition does not reach it): that domain is OPEN/out of
+// scope here (see the step-5 header above). All pure spec/proof in this sibling
+// module; the step-5 lemmas are not imported — adding them is a local obligation.
+
+/// The `suffix`-reached frame count from `start`: the success prefix
+/// `suffix(start).frames`, plus one when the walk stopped on an ATTEMPTED failing
+/// frame (`End::Format`); an `End::OutsideDomain`/`End::Iend` stop adds nothing.
+/// This equals MFr's inflated-frame count only once the CONSTRUCTOR GATE has
+/// succeeded (`default_success`); `suffix` does not itself consult the default-image
+/// success (see the step-5-fix header and `frozen_p_is_mfr_inflated`).
+pub open spec fn reached_from(b: Seq<u8>, doc: m::Doc, p: Policy, start: nat) -> nat {
+    let proj = idm::suffix(b, doc, p, start);
+    match proj.end {
+        idm::End::Format(_) => (proj.frames + 1) as nat,
+        _ => proj.frames,
+    }
+}
+
+/// The `suffix`-reached frame count from index 0 — the number of frames MFr inflates
+/// (THEOREMS.md:28), the attempted failing frame included and the frames recorded
+/// after it excluded, WHEN the constructor gate has succeeded (`default_success`);
+/// outside that domain MFr inflates nothing and this over-counts (see
+/// `frozen_p_is_mfr_inflated`).
+pub open spec fn reached_count(b: Seq<u8>, doc: m::Doc, p: Policy) -> nat {
+    reached_from(b, doc, p, 0)
+}
+
+/// The area-sequence prefix sum over the `suffix`-reached frame count,
+/// `Σ_{k < reached_count} A_k`. In the SUCCESSFUL-CONSTRUCTOR domain
+/// (`from_walk ∧ default_success`) this is the frozen `P = Σ A_k over frames MFr
+/// inflates` (THEOREMS.md:28): `p_correspondence` proves it equals the structural
+/// `p_inflated_from(0)`, and `frozen_p_is_mfr_inflated` ties that to MFr's actual
+/// inflated frames via `canonical_saved_at`. Outside that domain MFr inflates no
+/// frame (`P = 0`) and this over-counts; the capstone that labels it `P` requires
+/// the gate.
+pub open spec fn frozen_p(b: Seq<u8>, doc: m::Doc, p: Policy) -> nat {
+    seq_sum(area_seq(doc), reached_count(b, doc, p))
+}
+
+/// `Σ A_k over the frames `suffix` inflates`, written as the suffix-mirroring
+/// recursion itself: add `A_k` across the `Some(Ok)` success frames and the one
+/// `Some(Err)` attempted frame, stop at `None` or past `count`. A `None` stop is
+/// `frame_data = None` — no stream extracted (`frame_stream` = None) OR inflate
+/// reporting `OutsideDomain` on an extracted stream (`raster_model::data`:136-143);
+/// either way nothing modeled is produced, so it adds nothing. In the
+/// successful-constructor domain this is THEOREMS.md:28's `P` read off
+/// `iterator_data_model::suffix` directly; `p_correspondence` proves it equals the
+/// prefix-sum form `frozen_p`.
+pub open spec fn p_inflated_from(b: Seq<u8>, doc: m::Doc, p: Policy, start: nat) -> nat
+    decreases idm::count(doc) - start,
+{
+    if start >= idm::count(doc) {
+        0
+    } else {
+        match idm::frame_data(b, doc, p, start) {
+            Some(Ok(_)) => (doc.frames[start as int].width as nat) * (doc.frames[start as int].height as nat)
+                + p_inflated_from(b, doc, p, (start + 1) as nat),
+            Some(Err(_)) => (doc.frames[start as int].width as nat) * (doc.frames[start as int].height as nat),
+            None => 0,
+        }
+    }
+}
+
+/// `reached ≤ count(doc)`: the success prefix is `≤ count` (`summary_bounds`), and
+/// an attempted failing frame (`End::Format`) sits strictly below `count`, so the
+/// `+1` stays `≤ count`. Needed so the `area_seq`/`per_call_bound_seq` prefix of
+/// length `reached` stays in bounds.
+pub proof fn reached_le_count(b: Seq<u8>, doc: m::Doc, p: Policy, start: nat)
+    requires start <= idm::count(doc),
+    ensures reached_from(b, doc, p, start) <= idm::count(doc),
+    decreases idm::count(doc) - start,
+{
+    idm::suffix_step(b, doc, p, start);
+    idm::summary_bounds(b, doc, p, start);
+    if start < idm::count(doc) {
+        match idm::frame_data(b, doc, p, start) {
+            Some(Ok(_)) => {
+                assert(idm::suffix(b, doc, p, start) == idm::suffix(b, doc, p, (start + 1) as nat));
+                reached_le_count(b, doc, p, (start + 1) as nat);
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Correspondence core: `Σ_{k<reached_from(start)} A_k == Σ_{k<start} A_k +
+/// p_inflated_from(start)`. Suffix-mirroring induction: a `Some(Ok)` frame adds its
+/// `A_start` and recurses with `suffix(start) == suffix(start+1)`, so
+/// `reached_from` is unchanged; a `Some(Err)` frame adds `A_start` and lands
+/// `reached_from(start) = start+1`; a `None` adds nothing with `reached_from(start)
+/// = start`. `doc.actl.is_some()` gives `count == |doc.frames|`, so every index
+/// `< reached_from ≤ count` is a valid `area_seq` index.
+pub proof fn p_struct_prefix(b: Seq<u8>, doc: m::Doc, p: Policy, start: nat)
+    requires doc.actl.is_some(), start <= idm::count(doc),
+    ensures seq_sum(area_seq(doc), reached_from(b, doc, p, start))
+        == seq_sum(area_seq(doc), start) + p_inflated_from(b, doc, p, start),
+    decreases idm::count(doc) - start,
+{
+    reveal_with_fuel(p_inflated_from, 2);
+    let n = idm::count(doc);
+    assert(n == doc.frames.len());
+    idm::suffix_step(b, doc, p, start);
+    idm::summary_bounds(b, doc, p, start);
+    if start < n {
+        assert(area_seq(doc)[start as int]
+            == (doc.frames[start as int].width as nat) * (doc.frames[start as int].height as nat));
+        assert(seq_sum(area_seq(doc), (start + 1) as nat)
+            == seq_sum(area_seq(doc), start) + area_seq(doc)[start as int]);
+        match idm::frame_data(b, doc, p, start) {
+            Some(Ok(_)) => {
+                assert(idm::suffix(b, doc, p, start) == idm::suffix(b, doc, p, (start + 1) as nat));
+                p_struct_prefix(b, doc, p, (start + 1) as nat);
+            },
+            Some(Err(_)) => {},
+            None => {},
+        }
+    }
+}
+
+/// `frozen_p == p_inflated_from(0)`: the prefix-sum `P` equals the structural
+/// `Σ A_k over frames MFr inflates`. Direct from `p_struct_prefix` at `start = 0`
+/// (`seq_sum(area_seq, 0) == 0`). This is the tie to THEOREMS.md:28.
+pub proof fn p_correspondence(b: Seq<u8>, doc: m::Doc, p: Policy)
+    requires doc.actl.is_some(),
+    ensures frozen_p(b, doc, p) == p_inflated_from(b, doc, p, 0),
+{
+    p_struct_prefix(b, doc, p, 0);
+}
+
+/// The CONSTRUCTOR-GATE tie: in the successful-constructor domain (`from_walk ∧
+/// default_success`), MFr enters the `suffix` walk from index 0, so `reached_count`/
+/// `frozen_p` — read off that same `suffix` — genuinely count MFr's inflated frames
+/// and their area. `canonical_saved_at` (iterator_data_model:317-324) gives
+/// `MFr_data_p(b, p) == Frames(MFr_data(b, doc, p))` with `MFr_data = suffix(0)`; so
+/// the frames MFr inflates are exactly those `reached_from(b, doc, p, 0)` counts, and
+/// `p_correspondence` makes `frozen_p = p_inflated_from(0)` the area over them. This
+/// is why `summed_work_bound_frames_p`'s RHS `frozen_p` is the real `P` (THEOREMS.md:28)
+/// in this domain and only here: outside the gate, `MFr_data_p` is
+/// `ConstructorError`/`OutsideDomain`, MFr inflates no frame (`P = 0`), while `suffix`
+/// — which does not consult the default image — still walks the fdAT frames, so
+/// `frozen_p` can exceed the real `P`.
+pub proof fn frozen_p_is_mfr_inflated(b: Seq<u8>, doc: m::Doc, p: Policy)
+    requires
+        idm::from_walk(b, doc, p),
+        idm::default_success(b, doc, p),
+        doc.actl.is_some(),
+    ensures
+        match idm::MFr_data_p(b, p) {
+            idm::Outcome::Frames(proj) => proj == idm::MFr_data(b, doc, p),
+            _ => false,
+        },
+        frozen_p(b, doc, p) == p_inflated_from(b, doc, p, 0),
+{
+    idm::canonical_saved_at(b, doc, p);
+    p_correspondence(b, doc, p);
+}
+
+/// Step-5-fix capstone: the T12 SUMMED BUDGET bound with the EXACT frozen RHS
+/// (THEOREMS.md:123), for an animated stream WHOSE CONSTRUCTOR GATE SUCCEEDED.
+/// Summing the per-call budget over MFr's inflated prefix `reached_count` — not over
+/// all `doc.frames` — gives
+///
+///     try_new_steps + Σ_{k<reached} per_call_bound(b, doc.frames[k])
+///         ≤ C_WORK·(|b| + R + N + P) + C_FIXED
+///
+/// with `P = frozen_p(b, doc, p) = Σ_{k<reached} A_k` (THEOREMS.md:28). The
+/// preconditions `idm::from_walk` (doc is the walk's constructor document) and
+/// `idm::default_success` (the default image inflated) are the CONSTRUCTOR GATE: only
+/// inside this domain does MFr enter the `suffix` walk, so only here does `frozen_p`
+/// equal the real `P = Σ A_k over frames MFr inflates`. `frozen_p_is_mfr_inflated`
+/// discharges that correspondence through the `canonical_saved_at` bridge; without
+/// the gate, MFr returns `ConstructorError` and inflates no frame (real `P = 0`,
+/// while `frozen_p` can be positive — the overclaim this fix removes). That
+/// constructor-failure domain is handled by `summed_work_bound_constructor_failure`,
+/// not here.
+///
+/// The frames recorded after `reached` have fused, zero-cost calls (THEOREMS.md:123),
+/// so the actual total over the whole call sequence equals the total over the
+/// `reached` prefix, which this budget bounds. This is `summed_work_bound_frames`
+/// with `n = reached` and `p = frozen_p` (the hypothesis `Σ area ≤ p` holds with
+/// EQUALITY, not the over-counting `area_total`): gap (b) closed in this domain.
+/// `reached ≤ |doc.frames|` by `reached_le_count`.
+pub proof fn summed_work_bound_frames_p(
+    b: Seq<u8>, doc: m::Doc, root: nat, p: Policy, r: nat, nn: nat, try_new_steps: nat,
+)
+    requires
+        transport::result(b, doc, root),
+        doc.actl.is_some(),
+        idm::from_walk(b, doc, p),
+        idm::default_success(b, doc, p),
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+    ensures
+        try_new_steps + seq_sum(per_call_bound_seq(b, doc), reached_count(b, doc, p))
+            <= (crate::work::C_WORK as nat) * (b.len() + r + nn + frozen_p(b, doc, p))
+                + (crate::work::C_FIXED as nat),
+{
+    reached_le_count(b, doc, p, 0);
+    assert(idm::count(doc) == doc.frames.len());
+    let call_steps = per_call_bound_seq(b, doc);
+    let rc = reached_count(b, doc, p);
+    assert(rc <= doc.frames.len());
+    assert forall|k: int| 0 <= k < rc implies
+        (#[trigger] call_steps[k]) <= per_call_bound(b, doc.frames[k]) by {
+        assert(call_steps[k] == per_call_bound(b, doc.frames[k]));
+    }
+    summed_work_bound_doc(b, doc, root, rc, call_steps, r, nn, frozen_p(b, doc, p), try_new_steps);
+}
+
+/// Constructor-failure accounting (the domain `summed_work_bound_frames_p` excludes).
+/// When the CONSTRUCTOR GATE fails — a walk error, or the default image data failing
+/// (`MFr_data_p` is `ConstructorError`/`OutsideDomain`, iterator_data_model:294-307) —
+/// MFr inflates NO animation frame (T10 precedence: the default IDAT is decoded before
+/// any fdAT frame), so the frozen `P = Σ A_k over frames MFr inflates` is `0` and no
+/// per-frame call runs. The whole public cost is then the constructor charge
+/// `steps(try_new) ≤ C_CALL·(|b|+R+N)+C_FIXED`, which already fits the T12 summed form
+/// `C_WORK·(|b|+R+N+P)+C_FIXED` at `P = 0`, since `C_CALL ≤ C_WORK = 2·C_CALL`. This is
+/// the accounting for that domain; it deliberately does NOT invoke the animation-frame
+/// capstone (there is no inflated frame to sum over). `frozen_p`/`reached_count` are
+/// not the real `P` here — they are read off `suffix`, which ignores the default-image
+/// gate — which is exactly why this case is handled separately and not through
+/// `summed_work_bound_frames_p`.
+pub proof fn summed_work_bound_constructor_failure(
+    b: Seq<u8>, r: nat, nn: nat, try_new_steps: nat,
+)
+    requires
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+    ensures
+        // P = 0: no animation frame is inflated, so the constructor charge is the
+        // whole cost and it fits the summed form with the frozen P term absent.
+        try_new_steps
+            <= (crate::work::C_WORK as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+{
+    let c = crate::work::C_CALL as nat;
+    assert((crate::work::C_WORK as nat) == 2 * c) by (compute);
+    assert(c * (b.len() + r + nn) <= (crate::work::C_WORK as nat) * (b.len() + r + nn))
+        by (nonlinear_arith)
+        requires (crate::work::C_WORK as nat) == 2 * c;
 }
 
 } // verus!
