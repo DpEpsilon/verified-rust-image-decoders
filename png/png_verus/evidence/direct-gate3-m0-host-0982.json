@@ -4,9 +4,9 @@
   "timing_report": null,
   "verify_modules": [],
   "effective_primary_driver_args": "__VERUS_DRIVER_ARGS_SEP__--VIA-CARGO__VERUS_DRIVER_ARGS_SEP__import-dep-if-present=inflate_verus__VERUS_DRIVER_ARGS_SEP__--VIA-CARGO__VERUS_DRIVER_ARGS_SEP__import-dep-if-present=png_verus__VERUS_DRIVER_ARGS_SEP__--VIA-CARGO__VERUS_DRIVER_ARGS_SEP__import-dep-if-present=vstd__VERUS_DRIVER_ARGS_SEP__--VIA-CARGO__VERUS_DRIVER_ARGS_SEP__import-dep-if-present=png_verus__VERUS_DRIVER_ARGS_SEP__--num-threads__VERUS_DRIVER_ARGS_SEP__8__VERUS_DRIVER_ARGS_SEP__--no-cheating",
-  "run": 981,
-  "target": "i686",
-  "recorded_primary_command_run": 333,
+  "run": 982,
+  "target": "host",
+  "recorded_primary_command_run": 332,
   "command": [
     "/opt/verus/verus",
     "/opt/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc",
@@ -31,23 +31,19 @@
     "--check-cfg",
     "cfg(feature, values(\"test-records\"))",
     "-C",
-    "metadata=5c3b969ee3967189",
+    "metadata=62e1b03dc42d9725",
     "-C",
-    "extra-filename=-7ce9581c783ceb76",
+    "extra-filename=-d6636dff8becff5c",
     "--out-dir",
-    "/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/i686-unknown-linux-gnu/debug/deps",
-    "--target",
-    "i686-unknown-linux-gnu",
+    "/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/debug/deps",
     "-C",
-    "incremental=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/i686-unknown-linux-gnu/debug/incremental",
-    "-L",
-    "dependency=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/i686-unknown-linux-gnu/debug/deps",
+    "incremental=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/debug/incremental",
     "-L",
     "dependency=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/debug/deps",
     "--extern",
-    "inflate_verus=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/i686-unknown-linux-gnu/debug/deps/libinflate_verus-d6e62f2a98ea2994.rmeta",
+    "inflate_verus=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/debug/deps/libinflate_verus-6b33f8ba620de9a9.rmeta",
     "--extern",
-    "vstd=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/i686-unknown-linux-gnu/debug/deps/libvstd-a8222d889f5a22f0.rmeta",
+    "vstd=/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/debug/deps/libvstd-01822e92e4f44378.rmeta",
     "-Z",
     "checksum-hash-algorithm=blake3"
   ],
@@ -91,8 +87,7 @@
     "CARGO_PKG_VERSION_PRE": "",
     "CARGO_PRIMARY_PACKAGE": "1",
     "CARGO_TARGET_DIR": "/home/ws/projects/verified-decoders/png/png_verus/target",
-    "CARGO_TERM_VERBOSE": "true",
-    "CARGO_BUILD_TARGET": "i686-unknown-linux-gnu"
+    "CARGO_TERM_VERBOSE": "true"
   },
   "RUST_MIN_STACK": "268435456",
   "RLIMIT_STACK": [
@@ -146,7 +141,7 @@
     "src/model.rs": "e38e5144373bbf97f15149bc3b11e77cf2be3998496a9090922356ff510f2a6c",
     "src/ordering.rs": "e1caef5c7f1b50fae9c6ed46838c7408789446c860a48165d294b40ad05bf470",
     "src/paint_model.rs": "2e052bdb77ae6cbf7092fb963ff6f5d14eb192f820e9761f0b9eca9238447191",
-    "src/png.rs": "6e13aa5c38db3b08713244244a69d32a05bf4b3189dfa31e712cbad4d402018f",
+    "src/png.rs": "ef9400a370079eaef2cacd6de3ae3cac69b4cfc2464a81f615eebdca44690721",
     "src/policy.rs": "5190593c4ee6f70c45ff0ef1f8dba4e964eb39aa62c70beccbd4ea7794f40b5a",
     "src/policy_still_equivalence.rs": "ff48686439a2468d2998ba8d170c884b5bf6e96b2859e21f93e0314d77d9f85a",
     "src/policy_still_model.rs": "009bd1aaab00338a89cf70e64cda17d8a769b3bc5d0d919cb8808eeb8f5600cd",
@@ -155,7 +150,7 @@
     "src/precedence_public.rs": "b808c4984495f099178902e3b4c4d6b2b2e273549b1edc3dee4aa88fc0ef4a25",
     "src/precedence_walk.rs": "eec31164b4d0be7c2d5e49437f477393829d3533225be7379f9c2304c81384ff",
     "src/raster_model.rs": "0cf7fdafb1a8fc4afb68b6919b5feebb2acd5bea1107aa687ba4ca4d62ac23fd",
-    "src/reader.rs": "3e48e1b24b48492393a5c6fdfce0ac0b97b169bd1071957699fc4a31408d961b",
+    "src/reader.rs": "526a0fc1b2a000ec5dfa46aeb830b9b7206cad373c405f9e6561a6d895ab762f",
     "src/still_equivalence.rs": "85ae187980ee58d49f189e664efe92b13dfa5ef75922d6c4b3282411f296fbb2",
     "src/still_model.rs": "cf9feb9ad986cd6967c125ec2712513b414d44a9646213d0f2023d9180da07e8",
     "src/still_recovery.rs": "7b35168274a2c28f3806636a9ccc8f9dd1ea3a4b5e256cbf75f68b3ff403a46f",
@@ -231,8 +226,8 @@
       "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
     },
     "inflate_artifacts": {
-      "/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/i686-unknown-linux-gnu/debug/deps/libinflate_verus-d6e62f2a98ea2994.rmeta": "0ef354c26c6de61d5ae511226dc7e1f935f50d7c0bfdd21c55c23ae5ea71b017",
-      "/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/i686-unknown-linux-gnu/debug/deps/libinflate_verus-d6e62f2a98ea2994.vir": "26a893b779a77bdddbcbcc6e482ec1e6d457a13a47876e4dee18be1fef8d5596"
+      "/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/debug/deps/libinflate_verus-6b33f8ba620de9a9.rmeta": "a21fe5aa126a9ffd616002d84520a264010c51d731dca28dc769cb1ef3ffbd78",
+      "/__modal/volumes/vo-Iyh3VLkOB7cEHrIp2RkTs7/projects/verified-decoders/png/png_verus/target/debug/deps/libinflate_verus-6b33f8ba620de9a9.vir": "8023fff9ddaf6d5178d1eec1c0db4deae322e93d669ab2e77bd6bebd08ac73f0"
     }
   },
   "bindings_unchanged": true,
@@ -301,7 +296,7 @@
   "vstd_pins_unchanged": true,
   "cargo_invoked": false,
   "solver_limits_changed": false,
-  "wall_timeout_seconds": 2600,
+  "wall_timeout_seconds": 2400,
   "wall_timeout_is_liveness_only": true,
   "num_threads": 8,
   "num_threads_overridden_from_recorded_2": true,
@@ -311,5 +306,5 @@
   "errors": 0,
   "expected_count": null,
   "accepted": true,
-  "log_sha256": "17a7f88ee616765e41ffdc89bbc9d692fc15c9a16d99b668fbf267fb547e55c5"
+  "log_sha256": "4e5d7564bb4537703223f05654766d8f35c47ef4b229736d06cdc6357004d2a5"
 }

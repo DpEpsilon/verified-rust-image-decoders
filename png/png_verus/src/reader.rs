@@ -216,9 +216,10 @@ impl<'a> DataReader<'a> {
     /// forward boundary `next` are at most the reader's total segment count.
     /// Not-done: `entered + reader_count(next) == total`, so `reader_count(next)
     /// = total − entered ≤ total`. Done: `state_wf` records that `reader_chunk`
-    /// is `None` at `next`, so `reader_count(next) = 0`. This bounds the moved
-    /// selector advance (`advance_to_fctl`, charged `reader_count(b,next,true)`)
-    /// by `seg_count`, which the Δ_n span relation `12·seg_count ≤ Δ_n` caps.
+    /// is `None` at `next`, so `reader_count(next) = 0`. The moved selector
+    /// advance (`advance_to_fctl`) charges `reader_count(b,next,true) + 1` (one
+    /// per reader chunk plus the terminal returning iteration), so this bounds it
+    /// by `seg_count + 1`, which the Δ_n span relation `12·seg_count ≤ Δ_n` caps.
     pub(crate) proof fn remaining_le_count(&self)
         requires self.wf(), self.is_fdat(),
         ensures reader_count(self.bytes(), self.next_pos(), true) <= self.seg_count(),
@@ -356,13 +357,14 @@ pub(crate) fn next_fctl(b: &[u8], start: usize) -> (r: Option<usize>)
 }
 
 /// Milestone 0: advance from the drained reader boundary `start` to the next
-/// fcTL, charging ONE core step per in-frame reader chunk scanned (never segment
+/// fcTL, charging ONE core step at loop entry per body iteration (never segment
 /// work). This is the selector scan MOVED out of the SUCCEEDING call: `next_fctl`
 /// used to run on call n+1 and scan frame n's trailing in-span chunks, charging
 /// them to Δ_{n+1}. Counting them here, inside frame n's own `work`, attributes
-/// them to Δ_n. The total core charge equals `reader_count(b,start,true)` — one
-/// per reader chunk up to the stopping fcTL/IEND — identical to the chunks the
-/// frame's own data reader covers, so no CRC is read and no byte is decoded.
+/// them to Δ_n. The loop runs one body iteration per in-frame reader chunk PLUS
+/// the terminal returning iteration (at the stopping fcTL/IEND/error), so the
+/// total core charge is `reader_count(b,start,true) + 1` — the exact concrete
+/// body-iteration count THEOREMS.md:68 requires; no CRC is read, no byte decoded.
 pub(crate) fn advance_to_fctl(b: &[u8], start: usize, work: &mut crate::work::Work) -> (r: Option<usize>)
     ensures match r {
         None => frame::next_frame(b@, start as nat).is_none(),

@@ -2390,9 +2390,10 @@ impl<'a> Frames<'a> {
                     // in-span empty chunks). Advance to the next fcTL HERE,
                     // counting each trailing chunk into THIS call's `work` — so
                     // frame n's trailing chunks are charged to Δ_n, not Δ_{n+1}.
-                    // The advance is a suffix of frame n's own reader chunks
-                    // (`adv ≤ seg_count`, `12·seg_count ≤ Δ_n`), absorbed by the
-                    // span-coefficient slack. Each obligation is an isolated query.
+                    // The advance is a suffix of frame n's own reader chunks plus
+                    // the terminal returning iteration (`adv ≤ seg_count + 1`,
+                    // `12·seg_count ≤ Δ_n`), absorbed by the span-coefficient
+                    // slack. Each obligation is an isolated query.
                     // Establish the helper's drained-reader and Δ_n / A_n
                     // preconditions here (cheap: all are decode/job hypotheses),
                     // then run the advance in `advance_past_frame`'s own query.
