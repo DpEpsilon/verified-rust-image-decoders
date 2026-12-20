@@ -1225,7 +1225,7 @@ impl<'a> Frames<'a> {
     /// opaque `Frames` fields in the public interface. Zero when no frame pends.
     pub closed spec fn pending_call_bound(&self) -> nat {
         match self.state.index() {
-            Some(k)=>crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[k as int]),
+            Some(k)=>crate::frame_work_budget::per_call_bound(self.b@,self.doc.view(),self.pol,k),
             None=>0,
         }
     }
@@ -2319,12 +2319,15 @@ impl<'a> Frames<'a> {
                     self.doc.frame_ranges@[index as int].width as nat,self.doc.frame_ranges@[index as int].height as nat),
                 segments@,128),
             z@<=delta@,12*segments@<=delta@,delta@>=38,
-            delta@==crate::frame_work_budget::per_call_delta(self.b@,self.doc.frame_ranges@[index as int]),
+            delta@==crate::frame_work_budget::physical_delta(self.b@,self.doc.frame_ranges@[index as int]),
+            // fdAT frame: charged Δ equals the physical span (`source` is Fdat),
+            // established by the caller from the fdAT reader.
+            crate::frame_work_budget::per_call_delta(self.b@,self.doc.frame_ranges@[index as int])==delta@,
             self.doc.ihdr.interlace<=1,crate::layout_model::bits(self.doc.ihdr.view())<=64,
             self.doc.frame_ranges@[index as int].width>=1,self.doc.frame_ranges@[index as int].height>=1,
         ensures
             final(work).steps() <= w0@.steps()
-                + crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[index as int]),
+                + crate::frame_work_budget::tight_image_budget(self.b@,self.doc.frame_ranges@[index as int]),
             crate::frame_transport_model::next_frame(self.b@,out as nat)
                 ==crate::frame_transport_model::next_frame(self.b@,
                     crate::frame_transport_model::frame_start(self.b@,self.doc.frame_ranges@[index as int])),
@@ -2347,12 +2350,16 @@ impl<'a> Frames<'a> {
         // terminal returning iteration (advance_to_fctl: reader_count + 1).
         let ghost adv=crate::model::reader_count(self.b@,bnd as nat,true)+1;
         let radv=crate::reader::advance_to_fctl(self.b,bnd,work);
-        // Per-call work bound WITH the moved advance (own query).
+        // Per-call work bound WITH the moved advance (own query). The tight form
+        // keeps the 972-per-pixel core; with the charged Δ equal to the physical
+        // span (fdAT frame) this is exactly `tight_image_budget`.
         assert(work.steps() <= w0@.steps()
-            + crate::frame_work_budget::per_call_bound(self.b@,frame)) by {
+            + crate::frame_work_budget::tight_image_budget(self.b@,frame)) by {
             crate::frame_work_budget::per_call_image_fits_advance(w0@,*old(work),*work,
                 self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
                 frame.width as nat,frame.height as nat,z@,segments@,delta@,adv);
+            assert(crate::frame_work_budget::tight_image_budget(self.b@,frame)
+                == (crate::work::C_CALL as nat)*delta@ + 972*(frame.width as nat * frame.height as nat));
         }
         let out=match radv {Some(q)=>q,None=>bnd};
         // frames==frame_ranges bridge (own query; the source_document reveal
@@ -2422,12 +2429,13 @@ impl<'a> Frames<'a> {
             // positionally pinned for the next call.
             r.is_ok() && job.reader.is_some() && (job.index as nat+1)<old(self).doc.frame_ranges@.len() ==>
                 (*final(out_boundary)) as nat==old(self).doc.frame_ranges@[job.index as int+1].control_offset,
-            // Phase E (T12) rung 2: the fresh per-call work counter advances by
-            // at most C_CALL*(Delta_n + A_n) on EVERY path (reuse leaves it
-            // untouched; the decode/format-error path discharges it through
-            // per_call_image_fits). Delta_n is the fcTL-anchored span, A_n = w*h.
+            // Phase E (T12) M2 rung 2: the fresh per-call work counter advances by
+            // at most the TIGHT decode budget `C_CALL*Δ_n + 972*A_n` on EVERY path
+            // (reuse charges the zero_alpha normalize N = A_0 ≤ 972*A_0; the
+            // decode/format-error path discharges it through per_call_image_fits).
+            // The 972-per-pixel core leaves A_n slack for finish_job's op==2 save.
             final(work).steps() <= old(work).steps()
-                + crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
+                + crate::frame_work_budget::tight_image_budget(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
     {
         hide(raster::data);hide(raster::completed);hide(raster::inflated);
         hide(Doc::wf);hide(crate::document_model::frame_stream);
@@ -2445,8 +2453,9 @@ impl<'a> Frames<'a> {
         // keep them opaque in the main query and reveal each only inside the
         // `assert ... by` block that discharges its obligation.
         hide(crate::work::image_bound);
-        hide(crate::frame_work_budget::per_call_bound);
+        hide(crate::frame_work_budget::tight_image_budget);
         hide(crate::frame_work_budget::per_call_delta);
+        hide(crate::frame_work_budget::physical_delta);
         hide(crate::frame_work_budget::reader_stop);
         proof {reveal(Frames::source_wf);reveal(Frames::buffers_wf);reveal(crate::frame_state::FrameJob::wf);crate::limits::caps_ok();self.source_context();}
         proof {job.data_context(self.b@,self.doc,self.pol);}
@@ -2456,9 +2465,28 @@ impl<'a> Frames<'a> {
                 let mut fev=self.base;
                 if job.reader.is_none() {
                     proof {activity.record(crate::frame_activity::Site::NormalizeReused);}
-                    let mut paint_work=crate::work::Work::new();
-                    normalize_reused(&mut self.canvas,f.blend==1,&mut paint_work);
+                    let ghost w0=*work;
+                    normalize_reused(&mut self.canvas,f.blend==1,work);
                     proof {self.reused_values(job,before);}
+                    // Milestone 2: the reuse path forwards the normalize charge
+                    // (≤ canvas.len()/4 = N) into the real `work`. For the default
+                    // frame 0, A_0 = control.w·control.h = W·H = N (job.wf reuse
+                    // branch + control_fields), and Δ_0 ≥ 0, so the charge fits the
+                    // tight budget `C_CALL·Δ_0 + 972·A_0` with 972·A_0 ≥ A_0 = N.
+                    assert(work.steps() <= w0.steps()
+                        + crate::frame_work_budget::tight_image_budget(self.b@,self.doc.frame_ranges@[job.index as int])) by {
+                        reveal(crate::frame_work_budget::tight_image_budget);
+                        crate::frame_transport_model::control_fields(self.doc.frame_ranges@[job.index as int],f.view());
+                        let fr=self.doc.frame_ranges@[job.index as int];
+                        assert(f.w==self.doc.ihdr.w && f.h==self.doc.ihdr.h);
+                        assert(self.canvas@.len()==4*(self.doc.ihdr.w as nat)*(self.doc.ihdr.h as nat));
+                        assert(crate::frame_work_budget::frame_area(fr)
+                            == (self.doc.ihdr.w as nat)*(self.doc.ihdr.h as nat));
+                        assert(self.canvas@.len()/4 == crate::frame_work_budget::frame_area(fr)) by (nonlinear_arith)
+                            requires self.canvas@.len()==4*(self.doc.ihdr.w as nat)*(self.doc.ihdr.h as nat),
+                                crate::frame_work_budget::frame_area(fr)==(self.doc.ihdr.w as nat)*(self.doc.ihdr.h as nat);
+                        assert(crate::frame_work_budget::frame_area(fr) <= 972*crate::frame_work_budget::frame_area(fr)) by (nonlinear_arith);
+                    }
                 }else {
                     let mut src=job.reader.unwrap();
                     let ghost src0=src;
@@ -2473,12 +2501,25 @@ impl<'a> Frames<'a> {
                     let decoded=decode_frame_image(&self.doc,self.b,&mut src,&mut self.raw,f.w,f.h,&self.pol,&mut fev,&mut sink,Tracked(activity),work);
                     let ghost mid=*work;
                     let ghost frame=self.doc.frame_ranges@[job.index as int];
-                    let ghost delta=crate::frame_work_budget::per_call_delta(self.b@,frame);
-                    // Δ_n span facts, isolated in their own query (keeps this very
-                    // large function's main query under the solver budget).
+                    // Milestone 2: the DECODE path is an fdAT frame, so the charged
+                    // Δ_n (`per_call_delta`) equals the physical span. The reader-
+                    // present branch of `FrameJob::wf` gives `!(index==0 &&
+                    // default_is_frame)`, and `source_partition` pins `source is
+                    // Idat ⟺ (i==0 && default_is_frame)`, so `source` is Fdat.
+                    let ghost delta=crate::frame_work_budget::physical_delta(self.b@,frame);
+                    assert(crate::frame_work_budget::per_call_delta(self.b@,frame)==delta) by {
+                        reveal(crate::frame_work_budget::per_call_delta);
+                        reveal(crate::frame_work_budget::physical_delta);
+                        reveal(crate::frame_state::source_document);
+                        crate::frame_state::source_result(self.b@,self.doc);
+                        assert(self.doc.source_partition());
+                        assert(!(job.index==0 && self.doc.info.default_is_frame));
+                        assert(!matches!(frame.source,crate::walk_model::Source::Idat));
+                    }
+                    // Δ_n span facts (physical span), isolated in their own query.
                     assert(src0.concat().len()<=delta && 12*src0.seg_count()<=delta && delta>=38
                         && self.doc.ihdr.interlace<=1 && crate::layout_model::bits(self.doc.ihdr.view())<=64) by {
-                        reveal(crate::frame_work_budget::per_call_delta);
+                        reveal(crate::frame_work_budget::physical_delta);
                         reveal(crate::frame_work_budget::reader_stop);
                         crate::frame_state::source_result(self.b@,self.doc);
                         crate::frame_transport_model::select_frame(self.b@,self.doc.view(),
@@ -2491,12 +2532,11 @@ impl<'a> Frames<'a> {
                         assert(fs==frame.control_offset+38);
                         assert(delta==(rs-frame.control_offset) as nat);
                     }
-                    // Format-error path: the decode alone fits the per-call budget
+                    // Format-error path: the decode alone fits the TIGHT budget
                     // (the advance never runs on that path). Isolated query.
                     assert(mid.steps() <= w0.steps()
-                        + crate::frame_work_budget::per_call_bound(self.b@,frame)) by {
-                        reveal(crate::frame_work_budget::per_call_bound);
-                        reveal(crate::frame_work_budget::per_call_delta);
+                        + crate::frame_work_budget::tight_image_budget(self.b@,frame)) by {
+                        reveal(crate::frame_work_budget::tight_image_budget);
                         crate::frame_work_budget::per_call_image_fits(w0,mid,
                             self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
                             f.w as nat,f.h as nat,src0.concat().len(),src0.seg_count(),delta);
@@ -2547,6 +2587,53 @@ impl<'a> Frames<'a> {
         Ok(fev)
     }
 
+    /// M2 finish_job area bounds, isolated so finish_job's main query stays under
+    /// the solver budget: the disposal charge fits 5·A_{n−1}, the op==2 save fits
+    /// 5·A_n, and the model `frames` equal the exec `frame_ranges` view. `previous`
+    /// carries frame k−1's (w,h) (`iterator_canvas_model::previous`), `control_fields`
+    /// ties the current rect to frame k, and `previous_fits` gives both w ≥ 1.
+    #[verifier::spinoff_prover]
+    proof fn finish_area_bounds(&self,job: &crate::frame_state::FrameJob<'a>,disposal: nat,save: nat)
+        requires
+            self.source_wf(),
+            job.wf(self.b@,self.doc),
+            disposal==(match job.previous {Some(((_px,_py,pw,ph),d))=>if d==1||d==2 {rect_cost(pw as nat,ph as nat)}else{0nat},None=>0nat}),
+            save==(if job.effective_dispose==2 {rect_cost(job.control.w as nat,job.control.h as nat)}else{0nat}),
+        ensures
+            self.doc.view().frames==self.doc.frame_ranges@,
+            (job.index as nat)<self.doc.view().frames.len(),
+            disposal<=5*crate::frame_work_budget::prev_area(self.doc.view(),job.index as nat),
+            save<=5*crate::frame_work_budget::frame_area(self.doc.view().frames[job.index as int]),
+    {
+        let f=job.control;let k=job.index;let disp=job.effective_dispose;
+        reveal(crate::frame_state::FrameJob::wf);
+        assert(self.doc.view().frames==self.doc.frame_ranges@) by {
+            reveal(crate::frame_state::source_document);
+            crate::frame_state::source_result(self.b@,self.doc);
+            crate::frame_state::source_frame_count(self.b@,self.doc);
+        }
+        assert((k as nat)<self.doc.view().frames.len());
+        let fr=self.doc.frame_ranges@[k as int];
+        crate::frame_transport_model::control_fields(fr,f.view());
+        if disp==2 {
+            crate::frame_work_budget::rect_cost_le_5area(f.w as nat,f.h as nat);
+            assert(crate::frame_work_budget::frame_area(fr)==(f.w as nat)*(f.h as nat));
+        }
+        assert(fr==self.doc.view().frames[k as int]);
+        assert(save<=5*crate::frame_work_budget::frame_area(self.doc.view().frames[k as int]));
+        assert(job.previous==crate::iterator_canvas_model::previous(self.doc.view(),k as nat));
+        match job.previous {
+            Some(((_px,_py,pw,ph),d))=>{
+                assert(k>0);
+                assert((pw as nat)*(ph as nat)==crate::frame_work_budget::prev_area(self.doc.view(),k as nat));
+                assert(pw>=1);
+                if d==1||d==2 {crate::frame_work_budget::rect_cost_le_5area(pw as nat,ph as nat);}
+            },
+            None=>{ assert(k==0); },
+        }
+        assert(disposal<=5*crate::frame_work_budget::prev_area(self.doc.view(),k as nat));
+    }
+
     /// Paint/dispose state composition is separate from the allocation-log query.
     fn finish_job(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<Events,TryError>)
         requires old(self).strict_events_wf(),
@@ -2575,13 +2662,24 @@ impl<'a> Frames<'a> {
                     previous_regions(job.previous),old(self).snapshot@,old(self).canvas@,final(self).canvas@,job.reader.is_none()),
                 None=>false,
             },
-            // Phase E (T12) rung 3: forward draw_selected's per-call work bound.
-            // dispose_and_save/commit_source do not touch `work`, so the counter
-            // delta over finish_job equals draw_selected's.
+            // Phase E (T12) M2 rung 3: forward the TOTAL into the real `work` — the
+            // dispose_and_save exact charge (disposal rect_cost A_{n−1} + op==2 save
+            // rect_cost A_n) PLUS draw_selected's tight decode. commit_source does
+            // not touch `work`. This RAW bound is composed into `finish_budget` one
+            // level up in finish_iteration (which owns the area bounds), keeping the
+            // area/compose reasoning out of this (already large) query.
             final(work).steps() <= old(work).steps()
-                + crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
+                + (match job.previous {Some(((_px,_py,pw,ph),d))=>if d==1||d==2 {rect_cost(pw as nat,ph as nat)}else{0nat},None=>0nat})
+                + (if job.effective_dispose==2 {rect_cost(job.control.w as nat,job.control.h as nat)}else{0nat})
+                + crate::frame_work_budget::tight_image_budget(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
     {
         hide(Doc::wf);hide(crate::frame_transport_model::control_record);
+        // M2: keep rect_cost and the tight decode budget opaque in this query — the
+        // RAW work bound matches dispose_and_save's (rect_cost) charge and
+        // draw_selected's (tight_image_budget) ensure as opaque symbols, so no
+        // unfolding is needed; finish_iteration unfolds them to compose.
+        hide(crate::png::rect_cost);
+        hide(crate::frame_work_budget::tight_image_budget);
         proof {job.storage_context(self.b@,self.doc);}
         let f=job.control;let template=job.resume;let k=job.index;let disp=job.effective_dispose;
         let reuse=job.reader.is_none();
@@ -2593,12 +2691,11 @@ impl<'a> Frames<'a> {
         // reveal in a `by` block so the whole body pays no fuel for it.
         proof {assert(reuse ==> template.pinned(self.doc)) by {reveal(crate::frame_state::FrameJob::wf);}}
         proof {activity.record(crate::frame_activity::Site::DisposeSave);}
-        // Milestone 1: the disposal/save paint charges go to a SEPARATE
-        // (parallel) counter, kept out of the M0 per-call postcondition `work`
-        // (which carries only the decode/advance charge of C_CALL*(Delta_n+A_n));
-        // Milestone 2 forwards the full total atomically.
-        let mut paint_work=crate::work::Work::new();
-        self.dispose_and_save(job.previous,(f.x,f.y,f.w,f.h),job.effective_dispose,&mut paint_work);
+        // Milestone 2: forward the disposal/save charge AND draw_selected's tight
+        // decode into the REAL `work` (no scratch). finish_job exposes only the RAW
+        // sum (dispose exact + tight); finish_iteration owns the area bounds and
+        // composes it into finish_budget, keeping that reasoning out of this query.
+        self.dispose_and_save(job.previous,(f.x,f.y,f.w,f.h),job.effective_dispose,work);
         let mut bnd=0usize;
         let events=match self.draw_selected(job,&mut bnd,Tracked(activity),work) {Ok(events)=>events,Err(e)=>return Err(e)};
         proof {
@@ -2662,11 +2759,28 @@ impl<'a> Frames<'a> {
                     previous_regions(job.previous),old(self).snapshot@,old(self).canvas@,final(self).canvas@,job.reader.is_none()),
                 None=>false,
             },
-            // Phase E (T12) rung 4: forward finish_job's per-call work bound.
+            // Phase E (T12) M2 rung 4: compose finish_job's RAW work bound (dispose
+            // rect_costs + tight decode) into finish_budget. The area bounds and the
+            // finish_compose arithmetic live HERE (a thin wrapper with solver
+            // headroom), not in finish_job's large paint query.
             final(work).steps() <= old(work).steps()
-                + crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
+                + crate::frame_work_budget::finish_budget(old(self).b@,old(self).doc.view(),job.index as nat),
     {
-        self.finish_job(job,Tracked(activity),work)
+        // Exact dispose_and_save charge (= finish_job's raw bound terms) and the
+        // area bounds, captured before `job` is moved into finish_job.
+        let ghost disposal=match job.previous {Some(((_px,_py,pw,ph),d))=>if d==1||d==2 {rect_cost(pw as nat,ph as nat)}else{0nat},None=>0nat};
+        let ghost save=if job.effective_dispose==2 {rect_cost(job.control.w as nat,job.control.h as nat)}else{0nat};
+        let ghost wb=*work;
+        let ghost k=job.index as nat;
+        proof { self.finish_area_bounds(&job,disposal,save); }
+        let r=self.finish_job(job,Tracked(activity),work);
+        proof {
+            // finish_job's raw bound is over frame_ranges@[k]; finish_compose over
+            // doc.view().frames[k]; doc is unchanged, and the bridge equates them.
+            assert(self.doc.view().frames[k as int]==self.doc.frame_ranges@[k as int]);
+            crate::frame_work_budget::finish_compose(wb,*work,self.b@,self.doc.view(),k,disposal,save);
+        }
+        r
     }
 
     #[verifier::spinoff_prover]
@@ -2725,12 +2839,13 @@ impl<'a> Frames<'a> {
             // decode and never touches the fresh per-call `work` counter, so its
             // recorded delta is zero — below C_CALL*(Delta_n+A_n+A_{n-1}+N).
             matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
-            // Phase E (T12) rung 6: carry the completed-selection per-call bound.
-            // The OOM branch returns before any decode (covered by the zero-work
-            // clause above); every other outcome flows through completed_selected.
+            // Phase E (T12) M2 rung 6: carry the completed-selection per-call bound
+            // (the FULL 4-term canonical bound, Saved term included). The OOM branch
+            // returns before any decode (covered by the zero-work clause above);
+            // every other outcome flows through completed_selected.
             (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) ==>
                 final(self).last_call_core()+final(self).last_call_seg()
-                    <= crate::frame_work_budget::per_call_bound(prior_receiver.b@,prior_receiver.doc.frame_ranges@[job.index as int]),
+                    <= crate::frame_work_budget::per_call_bound(prior_receiver.b@,prior_receiver.doc.view(),prior_receiver.pol,job.index as nat),
     {
         hide(Frames::buffers_wf);hide(Frames::allocation_wf);
         hide(iterdata::is_saved_at);hide(iterdata::prefix);hide(iterdata::frame_ok);hide(raster::document_data);
@@ -2759,8 +2874,7 @@ impl<'a> Frames<'a> {
                     assert(wanted==(k>0 && f.dispose==2));
                     if job.reader.is_none() {assert(k==0);assert(job.previous.is_none());assert(self.initial_pixels());}
                 }
-                let mut paint_work=crate::work::Work::new();
-                match self.ensure_saved(k>0 && f.dispose==2,Tracked(activity),&mut paint_work) {Ok(())=>{},Err(e)=>{
+                match self.ensure_saved(k>0 && f.dispose==2,Tracked(activity),work) {Ok(())=>{},Err(e)=>{
                     let ghost next_history=iterdata::History {calls:prior_history.calls+1,returned:prior_history.returned,phase:iterdata::Phase::Oom};
                 proof {
                     iterdata::history_oom(self.b@,self.doc.view(),self.pol,prior_history);
@@ -2784,6 +2898,46 @@ impl<'a> Frames<'a> {
                 return Err(e);
                 }}
                 proof {self.allocation_context();assert(crate::alloc_guard::all_ok(self.log_view()));}
+                // Milestone 2: ensure_saved charged the Saved fill into the real
+                // `work`. Bound it by the per-call bound's Saved term so
+                // completed_selected can compose it with finish_budget. The charge
+                // is canvas.len() = 4·N exactly when (saved_call && !prior_saved),
+                // which request_context pins to is_saved_at(...,calls); the Active
+                // phase (prior not done) gives calls == returned == job.index, so
+                // saved_fill(...,job.index) = N and 4·N ≤ C_CALL·N.
+                proof {
+                    reveal(crate::frame_work_budget::saved_fill);
+                    prior_receiver.request_context();
+                    prior_receiver.iterator_context();
+                    // Active phase ⟹ state.index()==Some(returned); history_wf ⟹
+                    // calls==returned. With state.index()==Some(job.index): calls==index.
+                    assert(self.doc.actl.is_some());
+                    assert(!prior_state.done());
+                    assert(prior_receiver.history@.calls==job.index as nat);
+                    self.canvas_geometry();
+                    let ghost cw=self.doc.view().ihdr.width as nat;
+                    let ghost ch=self.doc.view().ihdr.height as nat;
+                    // canvas_geometry (via canvas_pixels/model_document) gives
+                    // canvas@.len() == 4·cw·ch = (4·cw)·ch; canvas_area == cw·ch;
+                    // bridge the product association.
+                    assert(self.canvas@.len()==4*cw*ch);
+                    assert(crate::frame_work_budget::canvas_area(self.doc.view())==cw*ch);
+                    assert(4*cw*ch==4*(cw*ch)) by (nonlinear_arith);
+                    assert(self.canvas@.len()==4*crate::frame_work_budget::canvas_area(self.doc.view()));
+                    let ghost ca=crate::frame_work_budget::canvas_area(self.doc.view());
+                    let ghost sat=iterdata::is_saved_at(self.b@,self.doc.view(),self.pol,job.index as nat);
+                    let ghost sf=crate::frame_work_budget::saved_fill(self.b@,self.doc.view(),self.pol,job.index as nat);
+                    assert(work.core_steps@==if sat {self.canvas@.len()}else{0nat});
+                    assert(self.canvas@.len()==4*ca);
+                    assert(sf==if sat {ca}else{0nat});
+                    assert(work.core_steps@==if sat {4*ca}else{0nat});
+                    assert(work.seg_steps@==0);
+                    assert((work.core_steps@+work.seg_steps@) <= (crate::work::C_CALL as nat)*sf) by (nonlinear_arith)
+                        requires work.seg_steps@==0,
+                            sf==if sat {ca}else{0nat},
+                            work.core_steps@==if sat {4*ca}else{0nat},
+                            crate::work::C_CALL==1024;
+                }
                 self.completed_selected(job,Tracked(activity),Ghost(prior_receiver),work)
     }
 
@@ -2804,7 +2958,11 @@ impl<'a> Frames<'a> {
             old(self).restores_previous(job.previous),crate::frame_state::previous_needs_saved(job.previous) || job.effective_dispose==2 ==> old(self).saved.is_some(),
             old(self).saved.is_some()==crate::frame_transport_model::saved_before(old(self).doc.frame_ranges@,job.index as nat+1),
             job.reader.is_none() ==> old(self).initial_pixels(),
-            old(work).core_steps@==0,old(work).seg_steps@==0,
+            // Milestone 2: the counter enters carrying ensure_saved's Saved-fill
+            // charge (0, or canvas.len() = 4·N on the first dispose==2 frame),
+            // bounded by the per-call bound's Saved term C_CALL·N·[SavedAt_p=k].
+            old(work).core_steps@+old(work).seg_steps@
+                <= (crate::work::C_CALL as nat)*crate::frame_work_budget::saved_fill(old(self).b@,old(self).doc.view(),old(self).pol,job.index as nat),
         ensures prior_receiver.model_policy()==STRICT ==> crate::frame_equivalence::Prog_ITER_native(prior_receiver.model_input(),prior_receiver.model_document(),prior_receiver.history_view(),r,final(self).log_view()),
             final(self).strict_events_wf(),
             prior_receiver.model_policy()==STRICT ==> match r {Ok(Some(view))=>!view.is_recovered(),_=>true},
@@ -2850,13 +3008,14 @@ impl<'a> Frames<'a> {
             // was already taken in `selected_logged`). Lets the caller discharge
             // its OOM-is-zero-work postcondition on this branch.
             r.is_err() ==> matches!(r,Err(TryError::Format(_))),
-            // Phase E (T12) rung 5: record the real per-call bound. The fresh
-            // counter entered at 0 and finish_iteration advanced it by at most
-            // per_call_bound; last_call_core/seg capture its final core/seg
-            // split, so their sum is the whole advance, under per_call_bound.
+            // Phase E (T12) M2 rung 5: record the real per-call bound. The counter
+            // entered carrying ensure_saved's Saved term (≤ C_CALL·saved_fill) and
+            // finish_iteration advanced it by ≤ finish_budget; per_call_split sums
+            // the two into the frozen per_call_bound. last_call_core/seg capture the
+            // final core/seg split, so their sum is the whole advance.
             (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) ==>
                 final(self).last_call_core()+final(self).last_call_seg()
-                    <= crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
+                    <= crate::frame_work_budget::per_call_bound(old(self).b@,old(self).doc.view(),old(self).pol,job.index as nat),
     {
         hide(Frames::buffers_wf);hide(Frames::allocation_wf);hide(iterdata::result_eq);
         hide(iterdata::is_saved_at);hide(iterdata::prefix);hide(iterdata::frame_ok);hide(raster::document_data);
@@ -2872,9 +3031,13 @@ impl<'a> Frames<'a> {
         }
                 let painted=self.finish_iteration(job,Tracked(activity),work);
                 proof {iterdata::result_context(self.b@,self.doc.view(),self.pol,job.index as nat,painted);}
-                // Phase E rung 5: the fresh counter started at 0, so its final
-                // step total is bounded by the per-call budget.
-                proof {assert(work.steps()<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[job.index as int]));}
+                // Phase E M2 rung 5: the counter entered at ≤ C_CALL·saved_fill and
+                // finish_iteration added ≤ finish_budget; per_call_split sums the
+                // two into the frozen per_call_bound.
+                proof {
+                    crate::frame_work_budget::per_call_split(self.b@,self.doc.view(),self.pol,job.index as nat);
+                    assert(work.steps()<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.view(),self.pol,job.index as nat));
+                }
                 let fev=match painted {Ok(ev)=>ev,Err(e)=>{
                     let ghost fault=e.arrow_Format_0();
                     let ghost next_history=iterdata::History {calls:prior_history.calls+1,returned:prior_history.returned,phase:iterdata::Phase::Format(fault)};
@@ -2885,7 +3048,7 @@ impl<'a> Frames<'a> {
                     self.complete_call(prior_receiver,crate::frame_equivalence::Call::Format(fault));
                 }
                 proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);
-                    assert(self.last_call_core@+self.last_call_seg@<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[job.index as int]));}
+                    assert(self.last_call_core@+self.last_call_seg@<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.view(),self.pol,job.index as nat));}
                 return Err(e);
                 }};
                 proof {
@@ -2911,7 +3074,7 @@ impl<'a> Frames<'a> {
                         rgba:self.canvas@,rect:composite::rect(f.x,f.y,f.w,f.h),delay:Some((f.delay_num,f.delay_den)),dispose:f.dispose,blend:f.blend}));
                 }
                 proof {let ghost before_work=*self;self.last_work=Ghost(activity.view());self.last_call_core=Ghost(work.core_steps@);self.last_call_seg=Ghost(work.seg_steps@);Frames::work_preserves(before_work,*self);
-                    assert(self.last_call_core@+self.last_call_seg@<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[job.index as int]));}
+                    assert(self.last_call_core@+self.last_call_seg@<=crate::frame_work_budget::per_call_bound(self.b@,self.doc.view(),self.pol,job.index as nat));}
                 Ok(Some(FrameView {rgba:&self.canvas,rect:(f.x,f.y,f.w,f.h),delay:Some((f.delay_num,f.delay_den)),
                     dispose:f.dispose,blend:f.blend,recovered:fev.any(),events:fev}))
     }

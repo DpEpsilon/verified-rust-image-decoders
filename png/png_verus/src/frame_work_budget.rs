@@ -31,25 +31,170 @@ use crate::policy::Policy;
 
 verus! {
 
-/// The fcTL-anchored per-call span Δ_n charged to frame n's inflate: the bytes
-/// from the frame's control offset (its fcTL chunk) up to where its data reader
-/// halts. Equals `38 + (reader_stop − frame_start)` since the fcTL chunk is 38
-/// bytes (`frame_start_offset`), hence ≥ 38 whenever the site is valid. This is
-/// the span `per_call_image_fits` consumes as `delta`; the +38 slack absorbs the
-/// per-call fixed inflate/segment cost with no `C_FIXED` charge.
-pub open spec fn per_call_delta(b: Seq<u8>, frame: Frame) -> nat {
+/// The PHYSICAL fcTL-anchored span of frame n: the bytes from the frame's
+/// control offset (its fcTL chunk) up to where its data reader halts. Equals
+/// `38 + (reader_stop − frame_start)` since the fcTL chunk is 38 bytes
+/// (`frame_start_offset`), hence ≥ 38 whenever the site is valid. This is the
+/// span the decode-work composition (`per_call_image_fits`) consumes as `delta`,
+/// and the span whose DISJOINTNESS across frames gives `Σ ≤ |b|`. It is positive
+/// for every validated frame — including an IDAT-based frame 0, whose fcTL-to-
+/// next-fcTL span is nonempty — so it is used for the input-span sum, NOT for the
+/// frozen charged Δ_n (THEOREMS.md:68, which is 0 for an IDAT-based frame 0).
+pub open spec fn physical_delta(b: Seq<u8>, frame: Frame) -> nat {
     (reader_stop(b, transport::frame_start(b, frame), true) - frame.control_offset) as nat
 }
 
-/// The canonical T12 per-call work budget for frame n: `C_CALL·(Δ_n + A_n)`,
-/// with A_n = width·height the frame's pixel area. This is the amount the
-/// iterator's fresh per-call `work::Work` counter is allowed to advance; the
-/// iterator records its actual advance into the erased `last_call_core/seg`
-/// observation and the chain proves it stays under this bound on the decode
-/// (success and format-error) paths. No per-call `C_FIXED`: `per_call_delta`'s
-/// ≥38 fcTL slack absorbs the fixed inflate/segment cost (see `fixed_absorbed`).
-pub open spec fn per_call_bound(b: Seq<u8>, frame: Frame) -> nat {
-    (crate::work::C_CALL as nat) * (per_call_delta(b, frame) + (frame.width as nat) * (frame.height as nat))
+/// The frozen charged span Δ_n (THEOREMS.md:68): `0` for an IDAT-based frame (its
+/// data is inflated by the constructor, not by call n, so call n inflates no
+/// compressed bytes), and the physical span otherwise. The mechanized per-call
+/// budget charges this, so an IDAT-reuse call carries no Δ term — matching the
+/// frozen Δ_0 = 0. The frozen Δ_n itself is NOT redefined here; this is the
+/// mechanized counterpart, and `charged_le_physical` proves it never exceeds the
+/// physical span, so the physical disjointness sum still bounds Σ Δ_n ≤ |b|.
+pub open spec fn per_call_delta(b: Seq<u8>, frame: Frame) -> nat {
+    match frame.source {
+        crate::walk_model::Source::Idat => 0,
+        crate::walk_model::Source::Fdat(_) => physical_delta(b, frame),
+    }
+}
+
+/// Charged Δ_n ≤ physical span, pointwise. Either `per_call_delta == 0` (IDAT) or
+/// `== physical_delta` (fdAT); both are ≤ the physical span.
+pub proof fn charged_le_physical(b: Seq<u8>, frame: Frame)
+    ensures per_call_delta(b, frame) <= physical_delta(b, frame),
+{}
+
+/// Frame n's pixel area A_n = width·height.
+pub open spec fn frame_area(fr: Frame) -> nat { (fr.width as nat) * (fr.height as nat) }
+
+/// A_{n−1}, the preceding frame's pixel area, with A_{−1} = 0 (THEOREMS.md:123).
+pub open spec fn prev_area(doc: m::Doc, k: nat) -> nat {
+    if k == 0 { 0 } else { frame_area(doc.frames[(k - 1) as int]) }
+}
+
+/// N = W·H, the canvas pixel count (the IHDR dimensions): the `Saved` zero fill
+/// is `4·N` bytes (THEOREMS.md:79, step S).
+pub open spec fn canvas_area(doc: m::Doc) -> nat {
+    (doc.ihdr.width as nat) * (doc.ihdr.height as nat)
+}
+
+/// The `Saved`-fill indicator term N·[SavedAt_p(b) = Some(k)] (THEOREMS.md:123):
+/// `N` exactly on the SavedAt call (`is_saved_at`, iterator_data_model), 0 on
+/// every other call. `is_saved_at(b,doc,pol,k)` holds for at most one `k`
+/// (`saved_at_unique`), so summed over the call sequence this contributes ≤ N.
+pub open spec fn saved_fill(b: Seq<u8>, doc: m::Doc, pol: Policy, k: nat) -> nat {
+    if idm::is_saved_at(b, doc, pol, k) { canvas_area(doc) } else { 0 }
+}
+
+/// The tight DECODE-work budget for one frame image: `C_CALL·Δ_n + 972·A_n`. The
+/// decode of an fdAT frame costs `≤ 1024·Δ_n + 972·A_n` (the 972-per-pixel core
+/// from `image_core_fits_ccall`, below the frozen 1024), and an IDAT-reuse call's
+/// only paint loop (the `zero_alpha` normalize of the full canvas, N = A_0 steps)
+/// costs `≤ 972·A_0` since Δ_0 = 0 and N = A_0 for the full-canvas default frame.
+/// Keeping the per-pixel coefficient at 972 — NOT the rounded 1024 — leaves
+/// `1024 − 972 = 52` steps/pixel of A_n slack, into which `finish_job` stacks the
+/// op==2 `Saved` snapshot of the current rectangle (`rect_cost ≤ 5·A_n`), so the
+/// per-call total still fits the frozen `C_CALL·A_n` (astra's slack guidance).
+pub open spec fn tight_image_budget(b: Seq<u8>, frame: Frame) -> nat {
+    (crate::work::C_CALL as nat) * per_call_delta(b, frame) + 972 * frame_area(frame)
+}
+
+/// The decode + op==2 save budget for `finish_job`: `C_CALL·(Δ_n + A_n + A_{n−1})`.
+/// `finish_job` charges the prior frame's disposal (`rect_cost ≤ 5·A_{n−1}`), the
+/// op==2 snapshot save (`rect_cost ≤ 5·A_n`), and the decode (`tight_image_budget`
+/// = C_CALL·Δ_n + 972·A_n). Their sum is `≤ C_CALL·Δ_n + 977·A_n + 5·A_{n−1} ≤
+/// C_CALL·(Δ_n + A_n + A_{n−1})`. This is `per_call_bound` minus the `Saved`-fill
+/// term, which `ensure_saved` adds one level up in `selected_logged`.
+pub open spec fn finish_budget(b: Seq<u8>, doc: m::Doc, k: nat) -> nat {
+    (crate::work::C_CALL as nat)
+        * (per_call_delta(b, doc.frames[k as int]) + frame_area(doc.frames[k as int]) + prev_area(doc, k))
+}
+
+/// The canonical T12 per-call work budget (THEOREMS.md:123):
+/// `C_CALL·(Δ_n + A_n + A_{n−1} + N·[SavedAt_p(b) = Some(n)])`, with A_{−1} = 0.
+/// Δ_n is the frozen charged span (`per_call_delta`, 0 for an IDAT-based frame),
+/// A_n = width·height, A_{n−1} the preceding frame's area, and the final term the
+/// `Saved` zero fill charged to the single SavedAt call. This is the full counted
+/// work one `try_next` is allowed to advance; the iterator records its actual
+/// advance into the erased `last_call_core/seg` observation and the chain proves
+/// it stays under this bound on every path. No per-call `C_FIXED`: an inflating
+/// frame's physical span carries ≥ 38 fcTL bytes whose coefficient slack absorbs
+/// the fixed inflate/segment cost (`fixed_absorbed`), and an IDAT-reuse call runs
+/// no inflate.
+pub open spec fn per_call_bound(b: Seq<u8>, doc: m::Doc, pol: Policy, k: nat) -> nat {
+    (crate::work::C_CALL as nat)
+        * (per_call_delta(b, doc.frames[k as int]) + frame_area(doc.frames[k as int])
+            + prev_area(doc, k) + saved_fill(b, doc, pol, k))
+}
+
+/// `finish_budget ≤ per_call_bound`: the full per-call bound is the finish budget
+/// plus the non-negative `Saved`-fill term.
+pub proof fn finish_le_per_call(b: Seq<u8>, doc: m::Doc, pol: Policy, k: nat)
+    ensures finish_budget(b, doc, k) <= per_call_bound(b, doc, pol, k),
+{
+    let c = crate::work::C_CALL as nat;
+    let base = per_call_delta(b, doc.frames[k as int]) + frame_area(doc.frames[k as int]) + prev_area(doc, k);
+    assert(c * base <= c * (base + saved_fill(b, doc, pol, k))) by (nonlinear_arith);
+}
+
+/// `per_call_bound = finish_budget + C_CALL·saved_fill`: the full per-call bound
+/// splits into the decode/disposal/save part (`finish_job`) and the `Saved`-fill
+/// part (`ensure_saved`, charged one level up in `selected_logged`). Lets the
+/// selected-call chain compose the two deltas into the frozen per-call bound.
+pub proof fn per_call_split(b: Seq<u8>, doc: m::Doc, pol: Policy, k: nat)
+    ensures per_call_bound(b, doc, pol, k)
+        == finish_budget(b, doc, k) + (crate::work::C_CALL as nat) * saved_fill(b, doc, pol, k),
+{
+    let c = crate::work::C_CALL as nat;
+    let base = per_call_delta(b, doc.frames[k as int]) + frame_area(doc.frames[k as int]) + prev_area(doc, k);
+    let s = saved_fill(b, doc, pol, k);
+    assert(c * (base + s) == c * base + c * s) by (nonlinear_arith);
+}
+
+/// `rect_cost(w,h) = h + 4·w·h ≤ 5·(w·h)` whenever `w ≥ 1` (`h ≤ w·h`). The paint
+/// primitives charge `rect_cost` per rectangle (`clear_rect`/`copy_rect`); this
+/// bounds a rectangle charge by 5× its area, so a disposal (prev rect) fits
+/// `5·A_{n−1}` and a save (current rect) fits `5·A_n`.
+pub proof fn rect_cost_le_5area(w: nat, h: nat)
+    requires w >= 1,
+    ensures crate::png::rect_cost(w, h) <= 5 * (w * h),
+{
+    // Unfold the open spec outside the nonlinear context, then the pure
+    // arithmetic h + 4·w·h ≤ 5·w·h (⟺ h ≤ w·h) under w ≥ 1.
+    assert(crate::png::rect_cost(w, h) == h + 4 * w * h);
+    assert(h + 4 * w * h <= 5 * (w * h)) by (nonlinear_arith) requires w >= 1;
+}
+
+/// `finish_job`'s per-call composition. The disposal + op==2 save charge (exact
+/// core delta `disposal + save` from `dispose_and_save`, no segment change) plus
+/// the decode's tight delta (`tight_image_budget` from `draw_selected`) fits the
+/// `finish_budget = C_CALL·(Δ_n + A_n + A_{n−1})`. Arithmetic:
+/// `after ≤ before + disposal + save + C_CALL·Δ + 972·A ≤ before + C_CALL·Δ +
+/// 977·A + 5·A_{n−1} ≤ before + C_CALL·(Δ + A + A_{n−1})` (977 ≤ 1024, 5 ≤ 1024).
+pub proof fn finish_compose(
+    before: crate::work::Work, after: crate::work::Work,
+    b: Seq<u8>, doc: m::Doc, k: nat, disposal: nat, save: nat,
+)
+    requires
+        k < doc.frames.len(),
+        after.steps() <= before.steps() + disposal + save + tight_image_budget(b, doc.frames[k as int]),
+        disposal <= 5 * prev_area(doc, k),
+        save <= 5 * frame_area(doc.frames[k as int]),
+    ensures
+        after.steps() <= before.steps() + finish_budget(b, doc, k),
+{
+    let c = crate::work::C_CALL as nat;
+    assert(c == 1024) by (compute);
+    let del = per_call_delta(b, doc.frames[k as int]);
+    let a = frame_area(doc.frames[k as int]);
+    let ap = prev_area(doc, k);
+    // tight_image_budget == c*del + 972*a.
+    assert(tight_image_budget(b, doc.frames[k as int]) == c * del + 972 * a);
+    // Sum the pieces, then the per-term coefficient inequality.
+    assert(977 * a + 5 * ap <= 1024 * a + 1024 * ap) by (nonlinear_arith);
+    assert(5 * a + 972 * a == 977 * a) by (nonlinear_arith);
+    assert(finish_budget(b, doc, k) == c * del + 1024 * a + 1024 * ap) by (nonlinear_arith)
+        requires c == 1024, finish_budget(b, doc, k) == c * (del + a + ap);
 }
 
 /// Every filter row that `filter_rows` counts sits in a *nonempty* Adam7 pass
@@ -229,6 +374,10 @@ pub proof fn per_call_image_fits(
         12 * segments <= delta,
         delta >= 38,
     ensures
+        // Tight form: the decode core keeps its 972-per-pixel coefficient, so the
+        // per-call composition in `finish_job` can stack the op==2 save's
+        // `rect_cost ≤ 5·A_n` into the 52·A_n slack under the frozen C_CALL·A_n.
+        after.steps() <= before.steps() + (crate::work::C_CALL as nat) * delta + 972 * (w * h),
         after.steps() <= before.steps() + (crate::work::C_CALL as nat) * (delta + w * h),
 {
     image_core_fits_ccall(before, after, interlace, bits, w, h, z, segments, 128);
@@ -247,23 +396,26 @@ pub proof fn per_call_image_fits(
     // segments <= 12*segments <= delta.
     assert(segments <= delta) by (nonlinear_arith)
         requires 12 * segments <= delta;
-    // 511*delta >= 511*38 = 19418 >= 4225, so delta + 4225 <= 512*delta.
-    assert(512 * delta >= delta + 4225) by (nonlinear_arith)
-        requires delta >= 38;
     // 972*A <= 1024*A.
     assert(1024 * a >= 972 * a) by (nonlinear_arith);
     // 512*z <= 512*delta.
     assert(512 * delta >= 512 * z) by (nonlinear_arith)
         requires z <= delta;
-    // Linear close: ca+sa <= cb+sb + 512*z+972*a+4225 + segments
-    //   <= cb+sb + 512*delta + 972*a + 512*delta + 1024*a - 972*a  (regroup)
-    // i.e. <= cb+sb + 1024*delta + 1024*a.
+    // Tight close: ca+sa <= cb+sb + 512z + 972a + 4225 + segments
+    //   <= cb+sb + 512*delta + 972a + delta + 4225  (512z<=512delta, segments<=delta)
+    //   <= cb+sb + 1024*delta + 972a                (513*delta+4225<=1024*delta).
+    assert(513 * delta + 4225 <= 1024 * delta) by (nonlinear_arith)
+        requires delta >= 38;
     assert(after.steps() == ca + sa);
     assert(before.steps() == cb + sb);
+    assert(ca + sa <= cb + sb + 1024 * delta + 972 * a);
+    // Rounded form follows (972a <= 1024a).
     assert(1024 * (delta + a) == 1024 * delta + 1024 * a) by (nonlinear_arith);
     assert(ca + sa <= cb + sb + 1024 * delta + 1024 * a);
     assert((crate::work::C_CALL as nat) * (delta + w * h) == 1024 * (delta + a)) by (nonlinear_arith)
         requires (crate::work::C_CALL as nat) == 1024, a == w * h;
+    assert((crate::work::C_CALL as nat) * delta == 1024 * delta) by (nonlinear_arith)
+        requires (crate::work::C_CALL as nat) == 1024;
 }
 
 /// Milestone 0 per-call composition WITH the moved selector advance. The decode
@@ -306,6 +458,9 @@ pub proof fn per_call_image_fits_advance(
         after.seg_steps@ == mid.seg_steps@,
         adv <= segments + 1,
     ensures
+        // Tight form (see `per_call_image_fits`): keeps the 972-per-pixel core so
+        // the op==2 save stacks into the A_n slack.
+        after.steps() <= before.steps() + (crate::work::C_CALL as nat) * delta + 972 * (w * h),
         after.steps() <= before.steps() + (crate::work::C_CALL as nat) * (delta + w * h),
 {
     image_core_fits_ccall(before, mid, interlace, bits, w, h, z, segments, 128);
@@ -338,9 +493,15 @@ pub proof fn per_call_image_fits_advance(
         requires delta >= 38;
     assert(after.steps() == ca + sa);
     assert(before.steps() == cb + sb);
+    // Tight: ca+sa = cm+adv+sm <= (cb+512z+972a+4224) + (delta+1) + (sb+segments+1)
+    //   <= cb+sb + 512delta + 972a + delta + segments + 4226
+    //   <= cb+sb + 514*delta + 972a + 4226 <= cb+sb + 1024*delta + 972a.
+    assert(ca + sa <= cb + sb + 1024 * delta + 972 * a);
     assert(ca + sa <= cb + sb + 1024 * delta + 1024 * a);
     assert((crate::work::C_CALL as nat) * (delta + w * h) == 1024 * (delta + a)) by (nonlinear_arith)
         requires (crate::work::C_CALL as nat) == 1024, a == w * h;
+    assert((crate::work::C_CALL as nat) * delta == 1024 * delta) by (nonlinear_arith)
+        requires (crate::work::C_CALL as nat) == 1024;
 }
 
 /// The position at which the frame data reader halts. It walks the in-frame
@@ -507,39 +668,49 @@ pub open spec fn seq_sum(s: Seq<nat>, n: nat) -> nat
     if n == 0 { 0 } else { seq_sum(s, (n - 1) as nat) + s[(n - 1) as int] }
 }
 
-/// Σ_{k<n} call_steps[k] ≤ C_CALL·(Σ_{k<n} delta[k] + Σ_{k<n} area[k]), given the
-/// step-2 per-call postcondition shape call_steps[k] ≤ C_CALL·(delta[k]+area[k])
-/// for every k < n. Straight induction: the prefix sum of a pointwise-bounded
-/// sequence is bounded by the prefix sum of the bounds, and C_CALL distributes.
+/// Σ_{k<n} call_steps[k] ≤ C_CALL·(Σδ + ΣA + Σprev + Σsaved) over the first n
+/// entries, given the canonical per-call postcondition shape
+/// `call_steps[k] ≤ C_CALL·(delta[k]+area[k]+prev[k]+saved[k])` (THEOREMS.md:123,
+/// the four terms Δ_n, A_n, A_{n−1}, N·[SavedAt]) for every k < n. Straight
+/// induction: the prefix sum of a pointwise-bounded sequence is bounded by the
+/// prefix sum of the bounds, and C_CALL distributes.
 pub proof fn call_steps_sum_bounded(
-    call_steps: Seq<nat>, delta: Seq<nat>, area: Seq<nat>, n: nat,
+    call_steps: Seq<nat>, delta: Seq<nat>, area: Seq<nat>, prev: Seq<nat>, saved: Seq<nat>, n: nat,
 )
     requires
         n <= call_steps.len(),
         n <= delta.len(),
         n <= area.len(),
+        n <= prev.len(),
+        n <= saved.len(),
         forall|k: int| 0 <= k < n ==>
-            (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k]),
+            (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k] + prev[k] + saved[k]),
     ensures
         seq_sum(call_steps, n)
-            <= (crate::work::C_CALL as nat) * (seq_sum(delta, n) + seq_sum(area, n)),
+            <= (crate::work::C_CALL as nat)
+                * (seq_sum(delta, n) + seq_sum(area, n) + seq_sum(prev, n) + seq_sum(saved, n)),
     decreases n,
 {
     if n > 0 {
         let m = (n - 1) as nat;
-        call_steps_sum_bounded(call_steps, delta, area, m);
+        call_steps_sum_bounded(call_steps, delta, area, prev, saved, m);
         let c = crate::work::C_CALL as nat;
         assert(seq_sum(call_steps, n) == seq_sum(call_steps, m) + call_steps[m as int]);
         assert(seq_sum(delta, n) == seq_sum(delta, m) + delta[m as int]);
         assert(seq_sum(area, n) == seq_sum(area, m) + area[m as int]);
+        assert(seq_sum(prev, n) == seq_sum(prev, m) + prev[m as int]);
+        assert(seq_sum(saved, n) == seq_sum(saved, m) + saved[m as int]);
         // per-call hypothesis at k = m
-        assert(call_steps[m as int] <= c * (delta[m as int] + area[m as int]));
+        assert(call_steps[m as int] <= c * (delta[m as int] + area[m as int] + prev[m as int] + saved[m as int]));
         // C_CALL distributes over the split prefix sums.
-        assert(c * (seq_sum(delta, m) + seq_sum(area, m)) + c * (delta[m as int] + area[m as int])
-            == c * (seq_sum(delta, n) + seq_sum(area, n))) by (nonlinear_arith)
+        assert(c * (seq_sum(delta, m) + seq_sum(area, m) + seq_sum(prev, m) + seq_sum(saved, m))
+            + c * (delta[m as int] + area[m as int] + prev[m as int] + saved[m as int])
+            == c * (seq_sum(delta, n) + seq_sum(area, n) + seq_sum(prev, n) + seq_sum(saved, n))) by (nonlinear_arith)
             requires
                 seq_sum(delta, n) == seq_sum(delta, m) + delta[m as int],
-                seq_sum(area, n) == seq_sum(area, m) + area[m as int];
+                seq_sum(area, n) == seq_sum(area, m) + area[m as int],
+                seq_sum(prev, n) == seq_sum(prev, m) + prev[m as int],
+                seq_sum(saved, n) == seq_sum(saved, m) + saved[m as int];
     }
 }
 
@@ -595,33 +766,42 @@ pub proof fn delta_sum_disjoint_bounded(
 /// frames — gap (b), OPEN) and the constructor charge, the total fits
 /// `C_WORK·(bl + r + nn + p) + C_FIXED` with C_WORK = 2·C_CALL.
 pub proof fn summed_work_bound(
-    call_steps: Seq<nat>, delta: Seq<nat>, area: Seq<nat>, n: nat,
+    call_steps: Seq<nat>, delta: Seq<nat>, area: Seq<nat>, prev: Seq<nat>, saved: Seq<nat>, n: nat,
     bl: nat, r: nat, nn: nat, p: nat, try_new_steps: nat,
 )
     requires
         n <= call_steps.len(),
         n <= delta.len(),
         n <= area.len(),
+        n <= prev.len(),
+        n <= saved.len(),
         forall|k: int| 0 <= k < n ==>
-            (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k]),
+            (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k] + prev[k] + saved[k]),
         seq_sum(delta, n) <= bl,
         seq_sum(area, n) <= p,
+        // shifted areas ≤ P: Σ A_{k−1} ≤ Σ A_k ≤ P (each A_k appears ≤ twice).
+        seq_sum(prev, n) <= p,
+        // SavedAt indicator ≤ N: the `Saved` fill is charged on the single SavedAt call.
+        seq_sum(saved, n) <= nn,
         try_new_steps
             <= (crate::work::C_CALL as nat) * (bl + r + nn) + (crate::work::C_FIXED as nat),
     ensures
         try_new_steps + seq_sum(call_steps, n)
             <= (crate::work::C_WORK as nat) * (bl + r + nn + p) + (crate::work::C_FIXED as nat),
 {
-    call_steps_sum_bounded(call_steps, delta, area, n);
+    call_steps_sum_bounded(call_steps, delta, area, prev, saved, n);
     let c = crate::work::C_CALL as nat;
     assert((crate::work::C_WORK as nat) == 2 * c) by (compute);
-    // Σ call_steps ≤ c·(Σdelta + Σarea) ≤ c·(bl + p).
-    assert(c * (seq_sum(delta, n) + seq_sum(area, n)) <= c * (bl + p)) by (nonlinear_arith)
+    // Σ call_steps ≤ c·(Σδ + Σarea + Σprev + Σsaved) ≤ c·(bl + p + p + nn).
+    assert(c * (seq_sum(delta, n) + seq_sum(area, n) + seq_sum(prev, n) + seq_sum(saved, n))
+        <= c * (bl + p + p + nn)) by (nonlinear_arith)
         requires
             seq_sum(delta, n) <= bl,
-            seq_sum(area, n) <= p;
-    // c·(bl+r+nn) + c·(bl+p) = c·(2bl+r+nn+p) ≤ 2c·(bl+r+nn+p) = C_WORK·(bl+r+nn+p).
-    assert(c * (bl + r + nn) + c * (bl + p) <= 2 * c * (bl + r + nn + p)) by (nonlinear_arith);
+            seq_sum(area, n) <= p,
+            seq_sum(prev, n) <= p,
+            seq_sum(saved, n) <= nn;
+    // c·(bl+r+nn) + c·(bl+2p+nn) = c·(2bl+r+2nn+2p) ≤ 2c·(bl+r+nn+p) (since r ≤ 2r).
+    assert(c * (bl + r + nn) + c * (bl + p + p + nn) <= 2 * c * (bl + r + nn + p)) by (nonlinear_arith);
     assert((crate::work::C_WORK as nat) * (bl + r + nn + p) == 2 * c * (bl + r + nn + p))
         by (nonlinear_arith)
         requires (crate::work::C_WORK as nat) == 2 * c;
@@ -679,13 +859,138 @@ pub open spec fn ctrl_seq(doc: m::Doc) -> Seq<nat> {
 pub open spec fn stop_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
     Seq::new(doc.frames.len(), |k: int| reader_stop(b, transport::frame_start(b, doc.frames[k]), true))
 }
+/// The PHYSICAL span sequence, used for the disjointness sum `Σ ≤ |b|`. The
+/// charged Δ_k (`per_call_delta`) is ≤ this pointwise (`charged_le_physical`), so
+/// the charged sum is bounded by the physical sum.
 pub open spec fn delta_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| physical_delta(b, doc.frames[k]))
+}
+/// The CHARGED span sequence Δ_k (`per_call_delta`, 0 for an IDAT frame), the
+/// term the per-call budget uses.
+pub open spec fn charged_delta_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
     Seq::new(doc.frames.len(), |k: int| per_call_delta(b, doc.frames[k]))
 }
 /// The frame-area sequence A_k = w_k·h_k (THEOREMS.md:28). Its prefix sum is the
 /// `P` contribution of the visited frames.
 pub open spec fn area_seq(doc: m::Doc) -> Seq<nat> {
-    Seq::new(doc.frames.len(), |k: int| (doc.frames[k].width as nat) * (doc.frames[k].height as nat))
+    Seq::new(doc.frames.len(), |k: int| frame_area(doc.frames[k]))
+}
+/// The preceding-frame-area sequence A_{k−1} (A_{−1} = 0, THEOREMS.md:123).
+pub open spec fn prev_seq(doc: m::Doc) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| prev_area(doc, k as nat))
+}
+/// The `Saved`-fill sequence N·[is_saved_at(k)] (THEOREMS.md:123).
+pub open spec fn saved_seq(b: Seq<u8>, doc: m::Doc, pol: Policy) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| saved_fill(b, doc, pol, k as nat))
+}
+/// The per-call BUDGET sequence `per_call_bound(b, doc, pol, k)`.
+pub open spec fn per_call_bound_seq(b: Seq<u8>, doc: m::Doc, pol: Policy) -> Seq<nat> {
+    Seq::new(doc.frames.len(), |k: int| per_call_bound(b, doc, pol, k as nat))
+}
+
+/// `Σ_{k<n} Δ_k ≤ Σ_{k<n} physical_delta_k`: the charged span never exceeds the
+/// physical span pointwise (`charged_le_physical`), so the prefix sums are ordered.
+pub proof fn charged_sum_le_physical(b: Seq<u8>, doc: m::Doc, n: nat)
+    requires n <= doc.frames.len(),
+    ensures seq_sum(charged_delta_seq(b, doc), n) <= seq_sum(delta_seq(b, doc), n),
+    decreases n,
+{
+    if n > 0 {
+        let m = (n - 1) as nat;
+        charged_sum_le_physical(b, doc, m);
+        charged_le_physical(b, doc.frames[m as int]);
+        assert(charged_delta_seq(b, doc)[m as int] == per_call_delta(b, doc.frames[m as int]));
+        assert(delta_seq(b, doc)[m as int] == physical_delta(b, doc.frames[m as int]));
+    }
+}
+
+/// `Σ_{k<n} A_{k−1} = Σ_{k<n−1} A_k` (the prev prefix is the area prefix shifted
+/// down one index): `prev_seq[k] = A_{k−1}` (0 at k=0) and `area_seq[k−1] = A_{k−1}`,
+/// so the two prefix sums telescope to the same value over `[0, n−1)`.
+pub proof fn prev_sum_eq_area_shift(doc: m::Doc, n: nat)
+    requires n <= doc.frames.len(),
+    ensures seq_sum(prev_seq(doc), n) == if n == 0 { 0nat } else { seq_sum(area_seq(doc), (n - 1) as nat) },
+    decreases n,
+{
+    if n > 0 {
+        let m = (n - 1) as nat;
+        prev_sum_eq_area_shift(doc, m);
+        assert(seq_sum(prev_seq(doc), n) == seq_sum(prev_seq(doc), m) + prev_seq(doc)[m as int]);
+        if m == 0 {
+            assert(prev_seq(doc)[m as int] == 0);
+        } else {
+            // prev_seq[m] = A_{m−1} = area_seq[m−1]; IH: prev_sum(m) = area_sum(m−1).
+            assert(prev_seq(doc)[m as int] == area_seq(doc)[(m - 1) as int]);
+            assert(seq_sum(area_seq(doc), m) == seq_sum(area_seq(doc), (m - 1) as nat) + area_seq(doc)[(m - 1) as int]);
+        }
+    }
+}
+
+/// `Σ_{k<n} A_{k−1} ≤ Σ_{k<n} A_k` (shifted areas ≤ P): the prev prefix equals the
+/// area prefix over `[0, n−1)` (`prev_sum_eq_area_shift`), which is ≤ the area
+/// prefix over `[0, n)` because the dropped term `A_{n−1} ≥ 0`.
+pub proof fn prev_sum_le_area(doc: m::Doc, n: nat)
+    requires n <= doc.frames.len(),
+    ensures seq_sum(prev_seq(doc), n) <= seq_sum(area_seq(doc), n),
+{
+    prev_sum_eq_area_shift(doc, n);
+    if n > 0 {
+        assert(seq_sum(area_seq(doc), n) == seq_sum(area_seq(doc), (n - 1) as nat) + area_seq(doc)[(n - 1) as int]);
+    }
+}
+
+/// `Σ_{k<n} N·[is_saved_at(k)] ≤ N`: `is_saved_at` holds for at most one `k`
+/// (`saved_at_unique`), so the `Saved`-fill sequence has at most one nonzero
+/// entry, each equal to N; summed it is ≤ N.
+pub proof fn saved_sum_le_canvas(b: Seq<u8>, doc: m::Doc, pol: Policy, n: nat)
+    requires n <= doc.frames.len(),
+    ensures seq_sum(saved_seq(b, doc, pol), n) <= canvas_area(doc),
+    decreases n,
+{
+    if n > 0 {
+        let m = (n - 1) as nat;
+        assert(seq_sum(saved_seq(b, doc, pol), n) == seq_sum(saved_seq(b, doc, pol), m) + saved_seq(b, doc, pol)[m as int]);
+        if idm::is_saved_at(b, doc, pol, m) {
+            // No earlier k < m is a SavedAt (uniqueness), so the prefix sum is 0.
+            assert(seq_sum(saved_seq(b, doc, pol), m) == 0) by {
+                saved_prefix_zero(b, doc, pol, m);
+            }
+            assert(saved_seq(b, doc, pol)[m as int] == canvas_area(doc));
+        } else {
+            saved_sum_le_canvas(b, doc, pol, m);
+            assert(saved_seq(b, doc, pol)[m as int] == 0);
+        }
+    }
+}
+
+/// If no `k < n` is a `SavedAt`, every `Saved`-fill entry below `n` is 0, so the
+/// prefix sum is 0.
+pub proof fn saved_zero_prefix(b: Seq<u8>, doc: m::Doc, pol: Policy, n: nat)
+    requires forall|j: nat| j < n ==> !idm::is_saved_at(b, doc, pol, j), n <= doc.frames.len(),
+    ensures seq_sum(saved_seq(b, doc, pol), n) == 0,
+    decreases n,
+{
+    if n > 0 {
+        let j = (n - 1) as nat;
+        assert(seq_sum(saved_seq(b, doc, pol), n) == seq_sum(saved_seq(b, doc, pol), j) + saved_seq(b, doc, pol)[j as int]);
+        assert(!idm::is_saved_at(b, doc, pol, j));
+        assert(saved_seq(b, doc, pol)[j as int] == 0);
+        saved_zero_prefix(b, doc, pol, j);
+    }
+}
+
+/// If `is_saved_at(b,doc,pol,m)` holds, every earlier `k < m` is not a `SavedAt`
+/// (uniqueness, `saved_at_unique`), so the prefix sum below `m` is 0.
+pub proof fn saved_prefix_zero(b: Seq<u8>, doc: m::Doc, pol: Policy, m: nat)
+    requires idm::is_saved_at(b, doc, pol, m), m <= doc.frames.len(),
+    ensures seq_sum(saved_seq(b, doc, pol), m) == 0,
+{
+    assert forall|j: nat| j < m implies !idm::is_saved_at(b, doc, pol, j) by {
+        if idm::is_saved_at(b, doc, pol, j) {
+            idm::saved_at_unique(b, doc, pol, m, j);
+        }
+    }
+    saved_zero_prefix(b, doc, pol, m);
 }
 
 /// Per-call span shape, from the walk invariant `result`: a validated fcTL site is
@@ -695,7 +1000,7 @@ pub open spec fn area_seq(doc: m::Doc) -> Seq<nat> {
 pub proof fn per_call_span_shape(b: Seq<u8>, doc: m::Doc, root: nat, k: nat)
     requires transport::result(b, doc, root), k < doc.frames.len(),
     ensures
-        doc.frames[k as int].control_offset + per_call_delta(b, doc.frames[k as int])
+        doc.frames[k as int].control_offset + physical_delta(b, doc.frames[k as int])
             == reader_stop(b, transport::frame_start(b, doc.frames[k as int]), true),
         reader_stop(b, transport::frame_start(b, doc.frames[k as int]), true) <= b.len(),
 {
@@ -775,7 +1080,7 @@ pub proof fn delta_sum_le_input(b: Seq<u8>, doc: m::Doc, root: nat, n: nat)
 /// to avoid any wf_p numeric total). Likewise `p` is an abstract upper bound on
 /// `Σ A_k`; identifying it with the model's `P = Σ_{MFr} A_k` is a model-level step.
 pub proof fn summed_work_bound_doc(
-    b: Seq<u8>, doc: m::Doc, root: nat, n: nat,
+    b: Seq<u8>, doc: m::Doc, root: nat, pol: Policy, n: nat,
     call_steps: Seq<nat>, r: nat, nn: nat, p: nat, try_new_steps: nat,
 )
     requires
@@ -783,27 +1088,39 @@ pub proof fn summed_work_bound_doc(
         n <= doc.frames.len(),
         n <= call_steps.len(),
         forall|k: int| 0 <= k < n ==>
-            (#[trigger] call_steps[k]) <= per_call_bound(b, doc.frames[k]),
+            (#[trigger] call_steps[k]) <= per_call_bound(b, doc, pol, k as nat),
         seq_sum(area_seq(doc), n) <= p,
+        canvas_area(doc) <= nn,
         try_new_steps
             <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
     ensures
         try_new_steps + seq_sum(call_steps, n)
             <= (crate::work::C_WORK as nat) * (b.len() + r + nn + p) + (crate::work::C_FIXED as nat),
 {
-    let delta = delta_seq(b, doc);
+    let cdelta = charged_delta_seq(b, doc);
     let area = area_seq(doc);
+    let prev = prev_seq(doc);
+    let saved = saved_seq(b, doc, pol);
+    // Σ charged Δ ≤ Σ physical Δ ≤ |b| (disjointness).
     delta_sum_le_input(b, doc, root, n);
-    // per_call_bound(b, frames[k]) == C_CALL·(delta[k] + area[k]); the per-call
-    // hypothesis therefore gives summed_work_bound's pointwise requirement.
+    charged_sum_le_physical(b, doc, n);
+    assert(seq_sum(cdelta, n) <= b.len());
+    // Σ A_{k−1} ≤ Σ A_k ≤ p; Σ N·[saved] ≤ N ≤ nn.
+    prev_sum_le_area(doc, n);
+    saved_sum_le_canvas(b, doc, pol, n);
+    assert(seq_sum(prev, n) <= p);
+    assert(seq_sum(saved, n) <= nn);
+    // per_call_bound(b, doc, pol, k) == C_CALL·(Δ_k + A_k + A_{k−1} + N·[saved]).
     assert forall|k: int| 0 <= k < n implies
-        (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (delta[k] + area[k]) by {
-        assert(delta[k] == per_call_delta(b, doc.frames[k]));
-        assert(area[k] == (doc.frames[k].width as nat) * (doc.frames[k].height as nat));
-        assert(per_call_bound(b, doc.frames[k])
-            == (crate::work::C_CALL as nat) * (delta[k] + area[k]));
+        (#[trigger] call_steps[k]) <= (crate::work::C_CALL as nat) * (cdelta[k] + area[k] + prev[k] + saved[k]) by {
+        assert(cdelta[k] == per_call_delta(b, doc.frames[k]));
+        assert(area[k] == frame_area(doc.frames[k]));
+        assert(prev[k] == prev_area(doc, k as nat));
+        assert(saved[k] == saved_fill(b, doc, pol, k as nat));
+        assert(per_call_bound(b, doc, pol, k as nat)
+            == (crate::work::C_CALL as nat) * (cdelta[k] + area[k] + prev[k] + saved[k]));
     }
-    summed_work_bound(call_steps, delta, area, n, b.len(), r, nn, p, try_new_steps);
+    summed_work_bound(call_steps, cdelta, area, prev, saved, n, b.len(), r, nn, p, try_new_steps);
 }
 
 // ----------------------------------------------------------------------------
@@ -904,10 +1221,6 @@ pub proof fn area_prefix_le_total(doc: m::Doc, n: nat)
 /// guarantee either; its `A_0 = N` charge rides the still/constructor `nn = N` term,
 /// handled separately, not a per-call budget entry. So summing this sequence bounds
 /// the recorded work of the indexed animation calls, not a mechanized full run.
-pub open spec fn per_call_bound_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
-    Seq::new(doc.frames.len(), |k: int| per_call_bound(b, doc.frames[k]))
-}
-
 /// Step-5 capstone: the T12 SUMMED BUDGET bound over a document prefix. Given the
 /// `frame_transport_model` ordering invariant `result(b, doc, root)`, a prefix
 /// length `n ≤ |doc.frames|`, and the constructor charge, it proves
@@ -932,25 +1245,26 @@ pub open spec fn per_call_bound_seq(b: Seq<u8>, doc: m::Doc) -> Seq<nat> {
 /// with `per_call_bound_seq` (per-call hypothesis by reflexivity) and `p =
 /// area_total(doc)` (via `area_prefix_le_total`).
 pub proof fn summed_work_bound_frames(
-    b: Seq<u8>, doc: m::Doc, root: nat, n: nat, r: nat, nn: nat, try_new_steps: nat,
+    b: Seq<u8>, doc: m::Doc, root: nat, pol: Policy, n: nat, r: nat, nn: nat, try_new_steps: nat,
 )
     requires
         transport::result(b, doc, root),
         n <= doc.frames.len(),
+        canvas_area(doc) <= nn,
         try_new_steps
             <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
     ensures
-        try_new_steps + seq_sum(per_call_bound_seq(b, doc), n)
+        try_new_steps + seq_sum(per_call_bound_seq(b, doc, pol), n)
             <= (crate::work::C_WORK as nat) * (b.len() + r + nn + area_total(doc))
                 + (crate::work::C_FIXED as nat),
 {
-    let call_steps = per_call_bound_seq(b, doc);
+    let call_steps = per_call_bound_seq(b, doc, pol);
     area_prefix_le_total(doc, n);
     assert forall|k: int| 0 <= k < n implies
-        (#[trigger] call_steps[k]) <= per_call_bound(b, doc.frames[k]) by {
-        assert(call_steps[k] == per_call_bound(b, doc.frames[k]));
+        (#[trigger] call_steps[k]) <= per_call_bound(b, doc, pol, k as nat) by {
+        assert(call_steps[k] == per_call_bound(b, doc, pol, k as nat));
     }
-    summed_work_bound_doc(b, doc, root, n, call_steps, r, nn, area_total(doc), try_new_steps);
+    summed_work_bound_doc(b, doc, root, pol, n, call_steps, r, nn, area_total(doc), try_new_steps);
 }
 
 // ----------------------------------------------------------------------------
@@ -1205,23 +1519,24 @@ pub proof fn summed_work_bound_frames_p(
         doc.actl.is_some(),
         idm::from_walk(b, doc, p),
         idm::default_success(b, doc, p),
+        canvas_area(doc) <= nn,
         try_new_steps
             <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
     ensures
-        try_new_steps + seq_sum(per_call_bound_seq(b, doc), reached_count(b, doc, p))
+        try_new_steps + seq_sum(per_call_bound_seq(b, doc, p), reached_count(b, doc, p))
             <= (crate::work::C_WORK as nat) * (b.len() + r + nn + frozen_p(b, doc, p))
                 + (crate::work::C_FIXED as nat),
 {
     reached_le_count(b, doc, p, 0);
     assert(idm::count(doc) == doc.frames.len());
-    let call_steps = per_call_bound_seq(b, doc);
+    let call_steps = per_call_bound_seq(b, doc, p);
     let rc = reached_count(b, doc, p);
     assert(rc <= doc.frames.len());
     assert forall|k: int| 0 <= k < rc implies
-        (#[trigger] call_steps[k]) <= per_call_bound(b, doc.frames[k]) by {
-        assert(call_steps[k] == per_call_bound(b, doc.frames[k]));
+        (#[trigger] call_steps[k]) <= per_call_bound(b, doc, p, k as nat) by {
+        assert(call_steps[k] == per_call_bound(b, doc, p, k as nat));
     }
-    summed_work_bound_doc(b, doc, root, rc, call_steps, r, nn, frozen_p(b, doc, p), try_new_steps);
+    summed_work_bound_doc(b, doc, root, p, rc, call_steps, r, nn, frozen_p(b, doc, p), try_new_steps);
 }
 
 /// Constructor-failure accounting (the domain `summed_work_bound_frames_p` excludes).
