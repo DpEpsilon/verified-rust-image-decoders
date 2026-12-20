@@ -1,7 +1,7 @@
 //! Checked source-state transitions used by the public frame iterator.
 //! Pixel decoding, disposal and allocation remain in the public caller.
 use vstd::prelude::*;
-use crate::{walk::Doc,apng::Fctl,reader::{DataReader,next_selected_fctl},framing::frame_at};
+use crate::{walk::Doc,apng::Fctl,reader::DataReader,framing::frame_at};
 #[cfg(verus_only)]
 use crate::{model,document_model as m,frame_transport_model as transport};
 #[cfg(verus_only)]
@@ -111,6 +111,27 @@ impl FrameState {
     }
     pub(crate) open spec fn done(self) -> bool {matches!(self.kind,Kind::Done)}
     pub(crate) open spec fn single(self) -> bool {matches!(self.kind,Kind::Single)}
+    /// The live Anim selector cursor, exposed so `resume_state` can report where
+    /// the next call will resume (Milestone 0 positional pin).
+    pub(crate) open spec fn cursor(self) -> Option<nat> {
+        match self.kind {Kind::Anim {cursor,..}=>Some(cursor as nat),_=>None}
+    }
+    /// Milestone 0 positional pin (PURELY positional — no numeric charge). For a
+    /// COMMITTED live Anim state, the selector cursor sits EXACTLY on its own
+    /// frame's control offset (fcTL_index), generalizing the index-0 pin in
+    /// `FrameState::wf` to every live index. Carried as a conjunct of
+    /// `Frames::source_wf` (NOT of `FrameState::wf`, whose provisional index≥1
+    /// resume is built at the frame's data start and must not satisfy it). Via
+    /// `frame_capture::positional_refines_existential` this REFINES the
+    /// existential re-walk-cursor clause already in `FrameState::wf`.
+    pub(crate) open spec fn pinned(self, doc: Doc) -> bool {
+        match self.kind {
+            Kind::Anim {index,cursor,..}=>
+                (index as nat)<doc.frame_ranges@.len()
+                    ==> cursor as nat==doc.frame_ranges@[index as int].control_offset,
+            _=>true,
+        }
+    }
     pub(crate) open spec fn wf(self, b: Seq<u8>, doc: Doc) -> bool {
         source_document(b,doc) && match self.kind {
             Kind::Done=>true,Kind::Single=>doc.actl.is_none(),
@@ -136,6 +157,7 @@ impl FrameState {
             doc.actl.is_some() ==> crate::frame_capture::first_seeds(b@,doc.frame_ranges@,first as nat),
         ensures r.wf(b@,*doc),r.single()==doc.actl.is_none(),
             doc.actl.is_some() ==> r.index()==Some(0nat),!r.done(),r.previous()==None,
+            r.pinned(*doc),
     {
         hide(Doc::wf);hide(Doc::source_partition);hide(transport::result);
         proof {reveal(source_document);}
@@ -151,6 +173,9 @@ impl FrameState {
                     transport::select_frame(b@,doc.view(),transport::header_end(b@),0);
                     assert(doc.view().frames==doc.frame_ranges@);
                     crate::frame_capture::fctl_fixed_point(b@,doc.frame_ranges@[0]);
+                    // Milestone 0 pin at construction: first_seeds pins `first`
+                    // exactly at fcTL0, so the index-0 state is positionally pinned.
+                    assert(first as nat==doc.frame_ranges@[0].control_offset);
                 } else {
                     reveal(transport::result);
                     assert(transport::next_frame(b@,b@.len()).is_none());
@@ -163,7 +188,7 @@ impl FrameState {
     /// the returned resume state can continue after successful image work.
     #[verifier::spinoff_prover]
     pub(crate) fn begin_next<'a>(&mut self, b: &'a [u8], doc: &Doc) -> (r: Step<'a>)
-        requires old(self).wf(b@,*doc),
+        requires old(self).wf(b@,*doc),old(self).pinned(*doc),
         ensures final(self).wf(b@,*doc),final(self).done(),
             match r {
                 Step::Done=>old(self).done() || (old(self).index()==Some(doc.info.frame_count as nat)),
@@ -184,7 +209,7 @@ impl FrameState {
 
     #[verifier::spinoff_prover]
     pub(crate) fn begin_next_observed<'a>(&mut self, b: &'a [u8], doc: &Doc,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>) -> (r: Step<'a>)
-        requires old(self).wf(b@,*doc),
+        requires old(self).wf(b@,*doc),old(self).pinned(*doc),
         ensures final(activity).view()==if matches!(r,Step::Frame(_)) {crate::frame_activity::recorded(old(activity).view(),crate::frame_activity::Site::Select)}else{old(activity).view()},
             final(self).wf(b@,*doc),final(self).done(),
             match r {
@@ -208,6 +233,9 @@ impl FrameState {
             Kind::Anim {index,cursor,previous,successor}=> {
                 if index>=doc.info.frame_count {return Step::Done;}
                 proof {source_frame_count(b@,*doc);}
+                // Milestone 0: the positional pin gives cursor == fcTL_index
+                // exactly, so `select` reads the control directly (no entry scan).
+                proof {assert(cursor as nat==doc.frame_ranges@[index as int].control_offset);}
                 proof {activity.record(crate::frame_activity::Site::Select);}
                 Step::Frame(FrameJob::select(b,doc,index,cursor,previous,successor))
             },
@@ -221,8 +249,7 @@ impl<'a> FrameJob<'a> {
         requires source_document(b@,*doc),doc.actl.is_some(),index<doc.info.frame_count,
             previous_fits(previous,doc.ihdr.view()),
             previous==crate::iterator_canvas_model::previous(doc.view(),index as nat),
-            transport::next_frame(b@,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset),
-            cursor<=doc.frame_ranges@[index as int].control_offset,
+            cursor as nat==doc.frame_ranges@[index as int].control_offset,
             index==0 ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,successor as nat),
         ensures r.wf(b@,*doc),r.index==index,r.previous==previous,
     {
@@ -253,6 +280,19 @@ impl<'a> FrameJob<'a> {
             }
         }
         let resume=resume_state(b,doc,index,resume_boundary,control,effective_dispose);
+        proof {
+            // Milestone 0: the reuse resume carries the positional pin. Its
+            // cursor is `successor`, which successor_seeds pins at fcTL1 whenever
+            // frame 1 exists (resume index 1 < frame_ranges.len()).
+            if index==0 && doc.info.default_is_frame {
+                source_frame_count(b@,*doc);
+                assert(resume.cursor()==Some(successor as nat));
+                if doc.frame_ranges@.len()>=2 {
+                    assert(successor as nat==doc.frame_ranges@[1].control_offset);
+                }
+                assert(resume.pinned(*doc));
+            }
+        }
         proof {reveal(FrameJob::wf);reveal(transport::control_record);}
         Self {index,control,previous,effective_dispose,reader,resume}
     }
@@ -356,6 +396,9 @@ impl<'a> FrameJob<'a> {
         && self.previous==crate::iterator_canvas_model::previous(doc.view(),self.index as nat)
         && self.resume.index()==Some(self.index as nat+1)
         && self.resume.previous()==Some(((self.control.x,self.control.y,self.control.w,self.control.h),self.effective_dispose))
+        // Milestone 0: the reuse resume (frame 0 default image) is committed as-is
+        // by finish_job, seeded at the captured fcTL1, so it carries the pin.
+        && (self.reader.is_none() ==> self.resume.pinned(doc))
         && self.effective_dispose<=2
         && transport::control_record(doc.frame_ranges@[self.index as int],self.control.view())
         && crate::walk_state::frame_fits(doc.frame_ranges@[self.index as int],doc.ihdr.view())
@@ -376,19 +419,29 @@ impl<'a> FrameJob<'a> {
 }
 
 /// Parse only after the checked selector supplies the validated wire site.
+/// Milestone 0: with the positional pin `cursor == fcTL_index`, the control is
+/// read DIRECTLY at the pinned offset (frame_at + parse) — the entry selector
+/// loop (`next_selected_fctl`/`next_fctl`) is removed for every index. The
+/// validated site comes from the successful walk (`select_frame`), so the direct
+/// read needs no re-scan and no CRC.
 #[verifier::spinoff_prover]
 fn select_control(b: &[u8], doc: &Doc, index: u32, cursor: usize) -> (r: (Fctl,usize))
     requires source_document(b@,*doc),doc.actl.is_some(),index<doc.info.frame_count,
-        transport::next_frame(b@,cursor as nat)==Some(doc.frame_ranges@[index as int].control_offset),
-        cursor<=doc.frame_ranges@[index as int].control_offset,
+        cursor as nat==doc.frame_ranges@[index as int].control_offset,
     ensures transport::control_record(doc.frame_ranges@[index as int],r.0.view()),
         r.1==transport::frame_start(b@,doc.frame_ranges@[index as int]),
 {
-    proof {reveal(source_document);}
-    let fpos=match next_selected_fctl(b,doc,index,cursor) {
-        Some(p)=>p,None=>{assert(false);return (Fctl {w:0,h:0,x:0,y:0,delay_num:0,delay_den:0,dispose:0,blend:0},0);},
-    };
-    read_control(b,fpos)
+    proof {
+        reveal(source_document);
+        source_result(b@,*doc);
+        source_frame_count(b@,*doc);
+        transport::select_frame(b@,doc.view(),transport::header_end(b@),index as nat);
+        assert(doc.view().frames==doc.frame_ranges@);
+        // valid_site at fcTL_index gives model::frame(b,cursor).len==26 and the
+        // control_record for the parsed fcTL; frame_start==its .next.
+        assert(transport::valid_site(b@,doc.frame_ranges@[index as int]));
+    }
+    read_control(b,cursor)
 }
 
 fn read_control(b: &[u8], offset: usize) -> (r: (Fctl,usize))
@@ -416,6 +469,13 @@ pub(crate) fn resume_state(b: &[u8], doc: &Doc, index: u32, boundary: usize, con
         dispose==(if index==0 && control.dispose==2 {1}else{control.dispose}),
     ensures r.wf(b@,*doc),r.index()==Some(index as nat+1),
         r.previous()==Some(((control.x,control.y,control.w,control.h),dispose)),
+        r.cursor()==Some(boundary as nat),
+        // Milestone 0: the resume is positionally pinned when its boundary lands
+        // on the next frame's control offset (or no next frame exists). finish_job
+        // supplies this from the moved selector advance's terminal fcTL.
+        (index as nat+1>=doc.frame_ranges@.len()
+            || boundary as nat==doc.frame_ranges@[index as int+1].control_offset)
+            ==> r.pinned(*doc),
 {
     proof {
         source_frame_count(b@,*doc);

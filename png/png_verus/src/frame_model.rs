@@ -154,6 +154,10 @@ fn measure_data<S: inflate_verus::Segments>(src: &mut S,hdr: &crate::header::Ihd
     requires old(src).wf(),old(src).pos()==0,hdr.wf(),1<=w<=hdr.w,1<=h<=hdr.h,
         old(ring).len()==inflate_verus::limits::WINDOW_MAX,
     ensures final(src).wf(),final(src).concat()==old(src).concat(),final(ring).len()==old(ring).len(),
+        // Milestone 0: forward the frame-backing invariance so the measurement
+        // loop can re-pin the resume at the drained boundary (STRICT drains to
+        // the next fcTL), mirroring the iterator's finish_job advance.
+        final(src).source_frame()==old(src).source_frame(),
         r::data(old(src).concat(),r::shape(hdr.view(),w as nat,h as nat,entries,STRICT),STRICT).is_some(),
 {
     hide(inflate_verus::model::Inflate);hide(r::data);
@@ -217,6 +221,8 @@ pub fn model_totality(b: &[u8])
                 while k<doc.info.frame_count
                     invariant doc.wf(b@),doc.source_partition(),crate::frame_state::source_document(b@,doc),doc.actl.is_some(),
                         doc.info.frame_count==doc.frame_ranges@.len(),state.wf(b@,doc),state.index()==Some(k as nat),
+                        // Milestone 0: begin_next now requires the positional pin.
+                        state.pinned(doc),
                         k<=doc.info.frame_count,ring.len()==inflate_verus::limits::WINDOW_MAX,
                         structure(b@,doc.view()),r::document_data(b@,doc.view(),STRICT).is_some(),
                         forall|j: nat| j<k ==> (#[trigger] data::frame_data(b@,doc.view(),STRICT,j)).is_some(),
@@ -225,17 +231,47 @@ pub fn model_totality(b: &[u8])
                 {
                     let job=match state.begin_next(b,&doc) {crate::frame_state::Step::Frame(job)=>job,_=>{assert(false);return;}};
                     proof {job.measure_context(b@,doc);job.data_context(b@,doc,STRICT);}
-                    let resume=job.resume;
-                    match job.reader {
+                    let next_state=match job.reader {
                         Some(mut src)=>{
+                            let ghost src0=src;
                             measure_data(&mut src,&doc.ihdr,job.control.w,job.control.h,Ghost(d::entries(doc.view())),ring);
                             assert(data::frame_data(b@,doc.view(),STRICT,k as nat).is_some());
-                        },None=>{assert(data::frame_data(b@,doc.view(),STRICT,k as nat).is_some());},
-                    }
+                            // Milestone 0: begin_next requires the next state's
+                            // cursor at its fcTL. STRICT measure_data drains to the
+                            // next fcTL; rebuild the resume there and prove the pin
+                            // with the same sibling lemma the iterator uses.
+                            let bnd=src.boundary();
+                            let mut mwork=crate::work::Work::new();
+                            let radv=crate::reader::advance_to_fctl(b,bnd,&mut mwork);
+                            let out=match radv {Some(q)=>q,None=>bnd};
+                            proof {
+                                reveal(crate::frame_state::FrameJob::wf);
+                                reveal(crate::frame_state::source_document);
+                                crate::reader::DataReader::start_pos_preserved(src0,src);
+                                src.reader_next_frame();
+                                crate::frame_state::source_result(b@,doc);
+                                crate::frame_state::source_frame_count(b@,doc);
+                                crate::frame_transport_model::select_frame(b@,doc.view(),
+                                    crate::frame_transport_model::header_end(b@),k as nat);
+                                assert(doc.view().frames==doc.frame_ranges@);
+                                assert(crate::frame_transport_model::next_frame(b@,bnd as nat)
+                                    ==crate::frame_transport_model::next_frame(b@,
+                                        crate::frame_transport_model::frame_start(b@,doc.frame_ranges@[k as int])));
+                                crate::frame_capture::advance_pin(b@,doc.view(),
+                                    crate::frame_transport_model::header_end(b@),k as nat,bnd as nat,out as nat,radv.is_some());
+                            }
+                            crate::frame_state::resume_state(b,&doc,k,out,job.control,job.effective_dispose)
+                        },
+                        None=>{
+                            assert(data::frame_data(b@,doc.view(),STRICT,k as nat).is_some());
+                            proof {reveal(crate::frame_state::FrameJob::wf);assert(job.resume.pinned(doc));}
+                            job.resume
+                        },
+                    };
                     assert forall|j: nat| j<k as nat+1 implies (#[trigger] data::frame_data(b@,doc.view(),STRICT,j)).is_some() by {
                         if j<k {}else{assert(j==k);}
                     }
-                    state=resume;k+=1;
+                    state=next_state;k+=1;
                 }
             }else{
                 proof {data::frame_rule(b@,doc.view(),STRICT,0);}

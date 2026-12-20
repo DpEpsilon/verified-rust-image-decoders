@@ -266,6 +266,83 @@ pub proof fn per_call_image_fits(
         requires (crate::work::C_CALL as nat) == 1024, a == w * h;
 }
 
+/// Milestone 0 per-call composition WITH the moved selector advance. The decode
+/// (`before -> mid`) satisfies the same `image_bound` as `per_call_image_fits`;
+/// then a CORE-ONLY selector advance (`mid -> after`) of `adv` steps — one per
+/// trailing in-frame reader chunk scanned from the drained reader boundary up to
+/// the next fcTL — is folded in. The advance walks a SUFFIX of frame n's own
+/// reader chunks plus the terminal returning iteration, so `adv <= segments + 1`
+/// (`segments = seg_count`), and with `12*segments <= delta` the whole call still
+/// fits `C_CALL*(delta + A)`: core `<= 512z + 972A + 4224`, seg `<= segments + 1`,
+/// advance `<= segments + 1`; their sum is `<= 512*delta + 972A + 4226 + 2*delta
+/// = 514*delta + 972A + 4226` and `514*delta + 4226 <= 1024*delta` for
+/// `delta >= 38` (510*38 = 19380 >= 4226), `972A <= 1024A`. This is the arithmetic
+/// the boundary council named: the moved scan is absorbed by the existing
+/// Δ-coefficient slack, no constant moves.
+pub proof fn per_call_image_fits_advance(
+    before: crate::work::Work,
+    mid: crate::work::Work,
+    after: crate::work::Work,
+    interlace: u8,
+    bits: nat,
+    w: nat,
+    h: nat,
+    z: nat,
+    segments: nat,
+    delta: nat,
+    adv: nat,
+)
+    requires
+        interlace <= 1,
+        bits <= 64,
+        w >= 1,
+        h >= 1,
+        crate::work::image_bound(before, mid, z,
+            layout::raw(interlace, bits, w, h), segments, 128),
+        z <= delta,
+        12 * segments <= delta,
+        delta >= 38,
+        after.core_steps@ == mid.core_steps@ + adv,
+        after.seg_steps@ == mid.seg_steps@,
+        adv <= segments + 1,
+    ensures
+        after.steps() <= before.steps() + (crate::work::C_CALL as nat) * (delta + w * h),
+{
+    image_core_fits_ccall(before, mid, interlace, bits, w, h, z, segments, 128);
+    assert(inflate_verus::limits::C_IN == 512) by (compute);
+    assert(inflate_verus::limits::C_SEG == 1) by (compute);
+    assert(inflate_verus::limits::C_INFL_FIXED == 4096) by (compute);
+    assert((crate::work::C_CALL as nat) == 1024) by (compute);
+    let a: nat = w * h;
+    let ca = after.core_steps@;
+    let sa = after.seg_steps@;
+    let cm = mid.core_steps@;
+    let sm = mid.seg_steps@;
+    let cb = before.core_steps@;
+    let sb = before.seg_steps@;
+    // Decode core (tight) and seg bounds from image_core_fits_ccall.
+    assert(cm <= cb + 512 * z + 972 * a + 4096 + 128);
+    assert(sm <= sb + (segments + 1));
+    assert(ca == cm + adv);
+    assert(sa == sm);
+    // segments <= delta/12 <= delta; adv <= segments+1 <= delta+1; 512z <= 512delta.
+    assert(segments <= delta) by (nonlinear_arith)
+        requires 12 * segments <= delta;
+    assert(adv <= delta + 1) by (nonlinear_arith)
+        requires adv <= segments + 1, segments <= delta;
+    assert(512 * delta >= 512 * z) by (nonlinear_arith)
+        requires z <= delta;
+    assert(1024 * a >= 972 * a) by (nonlinear_arith);
+    // 514*delta + 4226 <= 1024*delta  (510*delta >= 510*38 = 19380 >= 4226).
+    assert(514 * delta + 4226 <= 1024 * delta) by (nonlinear_arith)
+        requires delta >= 38;
+    assert(after.steps() == ca + sa);
+    assert(before.steps() == cb + sb);
+    assert(ca + sa <= cb + sb + 1024 * delta + 1024 * a);
+    assert((crate::work::C_CALL as nat) * (delta + w * h) == 1024 * (delta + a)) by (nonlinear_arith)
+        requires (crate::work::C_CALL as nat) == 1024, a == w * h;
+}
+
 /// The position at which the frame data reader halts. It walks the in-frame
 /// chunks from `p` (IDAT for a still/default frame, fdAT for an animation frame)
 /// and stops at the first chunk that is not in-frame — the next fcTL, the IEND,

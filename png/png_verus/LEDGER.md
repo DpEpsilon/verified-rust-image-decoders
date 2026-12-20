@@ -1,5 +1,21 @@
 # png_verus ledger
 
+## T12 Milestone 0 — late-fcTL-scan fix + positional pin (2026-12-20)
+
+**The per-call selector mis-attribution is fixed; both targets verify clean. Hold for coordinator acceptance (Astra review + commit).** Full host **980** and i686 **981** each verify **7,484 goals, zero errors**, `accepted=True`, against unchanged source, binding pins and vstd pins, with `--no-cheating`, the default solver budget, 256 MiB worker stacks and 8 threads. The checkpoint adds **12 goals** to accepted baseline `3f13684` (7,472/0). Host wall time is **1,639.83 s (27m20s)**; i686 is **1,680.74 s (28m01s)** — each exceeds the standard 1,500 s process cap in this workspace, so the gates ran with a longer liveness-only backstop (which never affects the verdict). No timeout, solver option, rlimit, constant, vstd pin, RUST_MIN_STACK or frozen text changed. Evidence: `evidence/direct-gate3-m0-host-0980.json`, `evidence/direct-gate3-m0-i686-0981.json`, hashed in `evidence/SHA256SUMS` (`sha256sum -c` all OK).
+
+The bug (real): `next_fctl` ran on the call AFTER a frame, scanning from the previous frame's reader stop to the next fcTL. Under RecommendedBeta (IgnoreTail), the frame data reader returns on the first complete zlib stream without draining the trailing in-span empty fdAT/IDAT chunks, so frame n's trailing empty chunks were scanned on call n+1 and charged to Δ_{n+1}, exceeding the per-call selector budget. A frame-0 fdAT span of one valid chunk followed by 200,000 empty fdAT chunks drove >200k selector iterations on call 1 against a ~104k budget. STRICT drains past the Adler, so it never hit the mis-attribution.
+
+The fix is internal — no frozen-text, wf-numeric, solver or public-signature change. The selector scan moved INTO the successful frame's own call: `draw_selected` now calls the private `advance_past_frame` helper after the decode drains, advancing from the drained boundary to the next fcTL and charging each trailing chunk to THIS call's `work`. The entry selector loop is gone; `select_control` reads the pinned control directly (`frame_at`+parse). The positional pin lives in `Frames::source_wf` as `state.pinned` (every committed live Anim cursor sits exactly on its own fcTL), established at construction and `commit_source`, threaded through `begin_next`/`select`. It is purely positional — no numeric charge in any wf predicate — and refines the existential re-walk cursor through `advance_pin` (`resume_cursor_wf`+`select_frame`+`fctl_fixed_point`). `advance_to_fctl` charges at loop entry so the terminal returning iteration is counted: its core increment is `reader_count + 1`, equal to the concrete loop-body-iteration count THEOREMS.md:68 requires (one per reader chunk plus the returning iteration), preserving the counter↔model-steps correspondence (THEOREMS.md:7). The per-call `work` postcondition stays `C_CALL·(Δ_n + A_n)`; the moved advance walks a suffix of frame n's own reader chunks plus the returning iteration (`adv ≤ seg_count + 1`, `12·seg_count ≤ Δ_n`), absorbed by the existing span-coefficient slack via `per_call_image_fits_advance` (`514·Δ + 4226 ≤ 1024·Δ` for `Δ ≥ 38`; no constant moved).
+
+`draw_selected` sat at the solver's default rlimit at baseline; the moved advance pushed it over. The advance lives in its own `spinoff_prover` helper query, each sub-obligation (reader-count bound, per-call work bound, frames↔frame_ranges bridge, boundary/pin) in an isolated `assert ... by` block, and `draw_selected` keeps the recursive reader/next-frame and per-call-work specs opaque (`hide`), revealing each only inside the block that discharges it. No rlimit was raised.
+
+Changed source: `png.rs` (advance helper, `draw_selected` restructure, hides), `reader.rs` (`advance_to_fctl`, `remaining_le_count`, the drained-state `reader_chunk` conjunct, `is_fdat` on `start_pos_preserved`), `frame_state.rs` (`pinned`, pinned `select`/`select_control`, `resume_state` pin), `frame_capture.rs` (`advance_pin`), `frame_work_budget.rs` (`per_call_image_fits_advance`), `frame_model.rs` (`measure_data` forwards `source_frame`; the measurement loop re-pins its resume at the STRICT-drained boundary, mirroring `finish_job`). No proof holes (no assume/admit/external_body).
+
+`tests/t12_selector_regression.rs` (executable, non-verified) decodes a 2-frame fdAT APNG under both records: 200,000 trailing empty fdAT chunks under RecommendedBeta yields the two correct frames (the old counterexample), and a 3-empty instance is byte-identical under STRICT and RecommendedBeta. Both animation frames are fdAT-based, so frame 1 is index 1 — runtime non-vacuity of the moved advance and the index≥1 pin.
+
+Deferred for the coordinator: the Verus index≥1 non-vacuity witness in `witness_frame.rs` (still index 0) needs a new multi-frame byte fixture plus a full hand-proof of the model drive sequence and the `by (compute)` reader-count facts — a large standalone leaf; the regression test covers index≥1 at runtime meanwhile. The full STRICT/RecommendedBeta differential corpus (`tools/probe_diff.py`) needs the policy-draft oracles and git-ignored vector files not present here; the regression test's small instance is a targeted differential. Astra adversarial review approved the fix (HIGH off-by-one closed by the entry charge; no new material defect; 980/981 confirmed 7,484/0 with all 117 hashes matching). Astra non-blocking note, deferred to the next gated edit (a source edit re-hashes the gate): stale comments at `reader.rs:220`, `reader.rs:363` and `png.rs:2394` still describe the pre-fix charge and should be corrected then.
+
 ## M6 T10 — Strict operational precedence (2026-11-27)
 
 **T10 is proved for Strict; HOLD for coordinator acceptance.** Full host **852** and i686 **855** each verify **7,375 goals, zero errors**, against identical **114-file inventories**, including every existing witness leaf. The checkpoint adds **46 goals** to accepted `3694dfd`. Both runs use full-crate `--no-cheating`, the default **30,000,000 solver budget**, 256 MiB worker stacks and unchanged **3,600-second process caps**. Host wall time is **3,287.59 seconds (54m48s)**; i686 wall time is **3,287.65 seconds (54m48s)**. One serial host+i686 replay costs **6,575.24 seconds (1h49m35s)**. The host warning fired at 48 minutes; neither target reached the mandatory 58-minute stop. No timeout, solver budget, gate, limit or cache changed.
@@ -3060,3 +3076,75 @@ then i686 run **955** (7472 verified, 0 errors, accepted=True, 1113.20s), both
 `vstd_pins_unchanged=True` both targets. Evidence
 `direct-gate3-phaseE-gapb-fix-{host-0954,i686-0955}.json` sealed in `SHA256SUMS`. No
 commit — the coordinator re-verifies, commits, pushes, and re-reviews.
+
+## ⚠ CORRECTION / RETRACTION (2026-12-19) — T12 scope council: per-call bound does NOT yet establish frozen `steps`
+
+A four-seat scope council (astra, fable, kimi, opus45) convened on whether the
+current mechanized state discharges T12's summed clause was **unanimous: it does
+not**, and surfaced a soundness/faithfulness gap that **retracts two earlier claims
+in this ledger and in the coordinator's reports**:
+
+1. **RETRACTED — "canvas/disposal/normalization work is slack; the C_CALL·(Δ_n+A_n)
+   bound has headroom for the uncounted canvas cost"** (the claim at LEDGER ~2538-2542
+   and in the source comments at `frame_work_budget.rs:415-419`, `:51`, `:1116-1121`).
+   This is **false as a general inequality** (kimi, with a concrete counterexample;
+   astra independently). THEOREMS.md:68 defines `steps = core_steps + seg_steps` and
+   charges `k` for each library/guard call that fills or copies `k` elements;
+   THEOREMS.md:123 explicitly charges frame n−1's disposal/restore to the `A_{n−1}`
+   term and the `Saved` zero fill (`4·N` elements) to the `N·[SavedAt=n]` term. The
+   implementation counts NONE of that into `work`: `dispose_and_save`/`clear_rect`/
+   `copy_rect`/`normalize_reused`/`next_fctl` take no `Work` counter, and the
+   `try_zeroed(Saved, 4·N)` guard fill adds no steps. `frame_activity::Work` records
+   only SITE-OCCURRENCE counts (how many disposals happened), not their element cost,
+   so nothing bounds the copied/filled elements. `image_core_fits_ccall` leaves only
+   ~`52·A_n` headroom after rounding `972·A_n` to `1024·A_n`; a successful SavedAt call
+   fills `4·N`, and a small frame in a large canvas (`N > 13·A_n`) makes the fill alone
+   exceed that headroom. So the per-call bound `C_CALL·(Δ_n+A_n)` is a true statement
+   about the implementation's `work` counter, but that counter is a strict UNDERCOUNT
+   of frozen `steps`; for true `steps` the dropped-term bound is FALSE on save-point
+   calls. Only the frozen full-canonical `C_CALL·(Δ_n+A_n+A_{n−1}+N·[SavedAt=n])` is
+   true.
+
+2. **RETRACTED — "the T12 per-call numeric bound is machine-checked for iterator calls
+   / the per-call σ_n amortization is sign-off-ready as its own item."** It is
+   machine-checked only as a bound on the decode/selector counter, which is not the
+   frozen `steps` quantity. Sign-off of the per-call clause needs the paint-layer work
+   counted and the full canonical per-call bound proved.
+
+The decoder's runtime behaviour is NOT in question — the frozen T12 theorem is sound
+(the summed RHS `C_WORK·(|b|+R+N+P)+C_FIXED`, with `C_WORK=2·C_CALL` and the one-time
+`N` term, has the headroom to cover disposal `Σ A_{n−1} ≤ 2P` and the one-time `4·N`
+fill). What is missing is the MECHANIZATION: the paint-layer element-copy work is
+uncounted, and the per-call bound was reduced on the false slack argument above.
+
+**Council-identified work to actually discharge T12's summed clause (all internal; no
+frozen-text change; does not weaken the guarantee):**
+- **Instrumentation (the decisive one):** thread a `Work` counter through
+  `dispose_and_save`, `clear_rect`, `copy_rect`, `normalize_reused`, `next_fctl`, and
+  the `Saved` zero fill, and prove the FULL canonical per-call bound
+  `C_CALL·(Δ_n+A_n+A_{n−1}+N·[SavedAt=n])` on the true `core_steps+seg_steps`. Also fix
+  the `Δ_0` span: THEOREMS.md:68 sets `Δ_0 = 0` for an IDAT-based frame 0, but
+  `per_call_delta` always uses `reader_stop − control_offset ≥ 38`.
+- **Gap (a):** a trace-level capstone (append-only `Ghost<Seq<nat>>` through `try_next`,
+  summed in an a-posteriori sibling lemma) so `Σ_n steps(call n)` is a definable Verus
+  term tied to the executable calls — NOT a stored numeric total in any `wf_p`
+  predicate (`FrameState::wf`/`iterator_wf`/`strict_iterator_wf`).
+- **Gap (b):** the non-animated `Step::Single` call (`frame_index()==None`): expose its
+  per-call bound at the public boundary (`terminal_logged` gives internal zero-work;
+  `P=N` for this domain). The frozen clause quantifies over streams without acTL, so
+  this is mandatory, not optional.
+- **Gap (c):** the constructor charge `steps(try_new) ≤ C_CALL·(|b|+R+N)+C_FIXED` is
+  currently an undischarged `requires` hypothesis of every summed lemma — `try_new`/
+  `with_logged`/`with_record`/`with_trace` export no `Work` observation. Thread/export
+  the constructor's actual full work (walk/R4 fallback, Raw/Output zero fills, default
+  decode, canvas clear, failure paths) and prove the charge. fable flags this as the
+  one place a frozen-text decision could arise, IF the `frames==true` constructor does
+  not fit the frozen cap (then R3 escalation) — to be checked, not assumed.
+
+Sealed seat verdicts: `/home/ws/council-t12/scope-round-{astra,fable,kimi,opus45}.txt`;
+synthesis `/home/ws/council-t12/scope-synthesis.txt`. The source comments at
+`frame_work_budget.rs:415-419,51,1116-1121` still state the retracted slack/closure
+claims and are to be corrected in the next gated checkpoint (editing them now would
+change `source_sha256` and desync the 3f13684 evidence). Commit 3f13684 stands as the
+exact-P gap-(b) fix (which the council confirmed is NOT an overclaim), but its framing
+of the per-call bound as a `steps` bound is superseded by this correction.

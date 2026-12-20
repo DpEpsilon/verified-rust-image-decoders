@@ -1408,7 +1408,12 @@ impl<'a> Frames<'a> {
     pub closed spec fn source_wf(&self) -> bool {
         self.state.wf(self.b@,self.doc)
         && self.doc.info.num_plays==match self.doc.actl {Some(a)=>Some(a.num_plays),None=>None}
-
+        // Milestone 0 positional pin (refinement of the existential re-walk
+        // cursor in state.wf, NOT a new wf clause): every COMMITTED live Anim
+        // cursor sits exactly on its own fcTL. PURELY positional — no numeric
+        // charge. Lives here, not in FrameState::wf, so the provisional index≥1
+        // resume built at the data start need not satisfy it.
+        && self.state.pinned(self.doc)
     }
 
     /// Strict-local event invariant, separate from source geometry predicates.
@@ -1546,7 +1551,7 @@ impl<'a> Frames<'a> {
 
     fn commit_source(&mut self, resume: FrameState)
         requires old(self).source_wf(),
-            old(self).allocation_wf() ==> crate::alloc_guard::all_ok(old(self).log_view()),resume.wf(old(self).b@,old(self).doc),old(self).restores_previous(resume.previous()),
+            old(self).allocation_wf() ==> crate::alloc_guard::all_ok(old(self).log_view()),resume.wf(old(self).b@,old(self).doc),resume.pinned(old(self).doc),old(self).restores_previous(resume.previous()),
             crate::frame_state::previous_needs_saved(resume.previous()) ==> old(self).saved.is_some(),
             match resume.index() {Some(k)=>old(self).saved.is_some()==crate::frame_transport_model::saved_before(old(self).doc.frame_ranges@,k),None=>true},
         ensures final(self).source_wf(),final(self).history==old(self).history,final(self).pixel_history==old(self).pixel_history,final(self).log_view()==old(self).log_view(),
@@ -1766,11 +1771,21 @@ pub(crate) fn receiver_source_witness(b: &[u8], pol: &Policy, raw: Vec<u8>, canv
         let info=receiver.info();
         proof {assert(info.view()==crate::document_model::constructor_info(before));}
         let step=receiver.begin_source();
+        // begin_source preserves source_wf (including the Milestone 0 pin).
+        proof {assert(receiver.source_wf());}
         match step {Step::Frame(job)=> {
             proof {reveal(crate::frame_state::FrameJob::wf);assert(job.index==0);assert(job.effective_dispose!=2);crate::frame_transport_model::saved_before_start(receiver.doc.frame_ranges@);}
-            receiver.commit_source(job.resume);
-            proof {assert(receiver.source_wf());}
-        },_=>{assert(receiver.source_wf());}}
+            // Milestone 0: only the reuse resume (the default-image frame 0) is
+            // committed as-is in the real decoder, and it carries the positional
+            // pin (FrameJob::wf). The non-reuse provisional resume sits at the
+            // frame's data start and is NEVER committed directly — finish_job
+            // builds a fresh pinned resume from the moved selector advance.
+            if job.reader.is_none() {
+                proof {assert(job.resume.pinned(receiver.doc));}
+                receiver.commit_source(job.resume);
+                proof {assert(receiver.source_wf());}
+            }
+        },_=>{}}
     }}
 }
 
@@ -2156,6 +2171,91 @@ impl<'a> Frames<'a> {
         composite::full_drawing_frame(before,self.canvas@,self.doc.ihdr.w as nat,self.doc.ihdr.h as nat,job.control.blend==1);
     }
 
+    /// Milestone 0: after a frame's reader has drained, scan from its forward
+    /// boundary to the next fcTL and return that fcTL, charging each trailing
+    /// in-span reader chunk to THIS call's `work` (so frame n's trailing empty
+    /// chunks land in Δ_n, not Δ_{n+1}). Factored out of `draw_selected` so the
+    /// transport / per-call-work reasoning gets its OWN solver query — the
+    /// decode path in `draw_selected` already sits near the rlimit.
+    #[verifier::spinoff_prover]
+    fn advance_past_frame(&self,src: &crate::reader::DataReader<'a>,index: u32,
+        w0: Ghost<crate::work::Work>,z: Ghost<nat>,segments: Ghost<nat>,delta: Ghost<nat>,
+        work: &mut crate::work::Work) -> (out: usize)
+        requires
+            crate::frame_state::source_document(self.b@,self.doc),self.doc.actl.is_some(),
+            self.doc.ihdr.wf(),
+            (index as nat)<self.doc.frame_ranges@.len(),
+            src.wf(),src.is_fdat(),src.bytes()==self.b@,
+            src.start_pos()==crate::frame_transport_model::frame_start(self.b@,self.doc.frame_ranges@[index as int]),
+            src.seg_count()==segments@,
+            crate::work::image_bound(w0@,*old(work),z@,
+                crate::layout_model::raw(self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
+                    self.doc.frame_ranges@[index as int].width as nat,self.doc.frame_ranges@[index as int].height as nat),
+                segments@,128),
+            z@<=delta@,12*segments@<=delta@,delta@>=38,
+            delta@==crate::frame_work_budget::per_call_delta(self.b@,self.doc.frame_ranges@[index as int]),
+            self.doc.ihdr.interlace<=1,crate::layout_model::bits(self.doc.ihdr.view())<=64,
+            self.doc.frame_ranges@[index as int].width>=1,self.doc.frame_ranges@[index as int].height>=1,
+        ensures
+            final(work).steps() <= w0@.steps()
+                + crate::frame_work_budget::per_call_bound(self.b@,self.doc.frame_ranges@[index as int]),
+            crate::frame_transport_model::next_frame(self.b@,out as nat)
+                ==crate::frame_transport_model::next_frame(self.b@,
+                    crate::frame_transport_model::frame_start(self.b@,self.doc.frame_ranges@[index as int])),
+            ((index as nat)+1<self.doc.frame_ranges@.len()
+                ==> out as nat==self.doc.frame_ranges@[index as int+1].control_offset),
+    {
+        // Keep the recursive reader / next-frame model specs opaque in THIS
+        // query; every obligation below is discharged through sibling-lemma
+        // ensures inside isolated `assert ... by` blocks, none unfolding them.
+        hide(crate::frame_transport_model::next_frame);
+        hide(crate::model::reader_count);
+        hide(crate::model::reader_chunk);
+        hide(crate::model::reader_bytes);
+        let ghost frame=self.doc.frame_ranges@[index as int];
+        let bnd=src.boundary();
+        assert(crate::model::reader_count(self.b@,bnd as nat,true) <= segments@) by {
+            src.remaining_le_count();
+        }
+        // The moved advance charges one core step per reader chunk PLUS the
+        // terminal returning iteration (advance_to_fctl: reader_count + 1).
+        let ghost adv=crate::model::reader_count(self.b@,bnd as nat,true)+1;
+        let radv=crate::reader::advance_to_fctl(self.b,bnd,work);
+        // Per-call work bound WITH the moved advance (own query).
+        assert(work.steps() <= w0@.steps()
+            + crate::frame_work_budget::per_call_bound(self.b@,frame)) by {
+            crate::frame_work_budget::per_call_image_fits_advance(w0@,*old(work),*work,
+                self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
+                frame.width as nat,frame.height as nat,z@,segments@,delta@,adv);
+        }
+        let out=match radv {Some(q)=>q,None=>bnd};
+        // frames==frame_ranges bridge (own query; the source_document reveal
+        // pulls in Doc::wf, so keep it off every other query).
+        assert(self.doc.view().frames==self.doc.frame_ranges@) by {
+            reveal(crate::frame_state::source_document);
+            crate::frame_state::source_result(self.b@,self.doc);
+            crate::frame_state::source_frame_count(self.b@,self.doc);
+            crate::frame_transport_model::select_frame(self.b@,self.doc.view(),
+                crate::frame_transport_model::header_end(self.b@),index as nat);
+        }
+        // Boundary + positional-pin facts via the sibling lemma (own query).
+        assert(crate::frame_transport_model::next_frame(self.b@,out as nat)
+                ==crate::frame_transport_model::next_frame(self.b@,
+                    crate::frame_transport_model::frame_start(self.b@,frame))
+            && ((index as nat)+1<self.doc.frame_ranges@.len()
+                ==> out as nat==self.doc.frame_ranges@[index as int+1].control_offset)) by {
+            src.reader_next_frame();
+            crate::frame_state::source_result(self.b@,self.doc);
+            assert(crate::frame_transport_model::next_frame(self.b@,bnd as nat)
+                ==crate::frame_transport_model::next_frame(self.b@,
+                    crate::frame_transport_model::frame_start(self.b@,frame)));
+            crate::frame_capture::advance_pin(self.b@,self.doc.view(),
+                crate::frame_transport_model::header_end(self.b@),index as nat,
+                bnd as nat,out as nat,radv.is_some());
+        }
+        out
+    }
+
     /// Weak selected-image continuation: preserve layout and source metadata.
     #[verifier::spinoff_prover]
     fn draw_selected(&mut self,job: crate::frame_state::FrameJob<'a>,out_boundary: &mut usize,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<Events,TryError>)
@@ -2191,6 +2291,11 @@ impl<'a> Frames<'a> {
                 crate::frame_transport_model::next_frame(old(self).b@,(*final(out_boundary)) as nat)
                 ==crate::frame_transport_model::next_frame(old(self).b@,
                     crate::frame_transport_model::frame_start(old(self).b@,old(self).doc.frame_ranges@[job.index as int])),
+            // Milestone 0: the returned boundary is the next fcTL EXACTLY (the
+            // moved selector advance walked there), so the committed resume is
+            // positionally pinned for the next call.
+            r.is_ok() && job.reader.is_some() && (job.index as nat+1)<old(self).doc.frame_ranges@.len() ==>
+                (*final(out_boundary)) as nat==old(self).doc.frame_ranges@[job.index as int+1].control_offset,
             // Phase E (T12) rung 2: the fresh per-call work counter advances by
             // at most C_CALL*(Delta_n + A_n) on EVERY path (reuse leaves it
             // untouched; the decode/format-error path discharges it through
@@ -2201,6 +2306,22 @@ impl<'a> Frames<'a> {
         hide(raster::data);hide(raster::completed);hide(raster::inflated);
         hide(Doc::wf);hide(crate::document_model::frame_stream);
         hide(crate::frame_transport_model::control_record);
+        // Milestone 0: the moved selector advance brings the recursive reader /
+        // next-frame model specs into this (already very large) query via
+        // `advance_to_fctl`'s ensures. Keep them opaque here — every new
+        // obligation is discharged through sibling-lemma ensures in isolated
+        // `assert ... by` blocks, none of which unfolds these.
+        hide(crate::frame_transport_model::next_frame);
+        hide(crate::model::reader_count);
+        hide(crate::model::reader_chunk);
+        hide(crate::model::reader_bytes);
+        // The per-call work predicates unfold into recursive span arithmetic;
+        // keep them opaque in the main query and reveal each only inside the
+        // `assert ... by` block that discharges its obligation.
+        hide(crate::work::image_bound);
+        hide(crate::frame_work_budget::per_call_bound);
+        hide(crate::frame_work_budget::per_call_delta);
+        hide(crate::frame_work_budget::reader_stop);
         proof {reveal(Frames::source_wf);reveal(Frames::buffers_wf);reveal(crate::frame_state::FrameJob::wf);crate::limits::caps_ok();self.source_context();}
         proof {job.data_context(self.b@,self.doc,self.pol);}
         let ghost before=self.canvas@;
@@ -2223,11 +2344,15 @@ impl<'a> Frames<'a> {
                         f.w as nat,f.h as nat,w as nat,h as nat);}
                     let ghost w0=*work;
                     let decoded=decode_frame_image(&self.doc,self.b,&mut src,&mut self.raw,f.w,f.h,&self.pol,&mut fev,&mut sink,Tracked(activity),work);
-                    proof {
-                        // Phase E rung 2 discharge: turn decode_frame_image's
-                        // image_bound into the per-call C_CALL*(Delta_n+A_n)
-                        // bound. The frame reader `src` is live only here.
-                        let frame=self.doc.frame_ranges@[job.index as int];
+                    let ghost mid=*work;
+                    let ghost frame=self.doc.frame_ranges@[job.index as int];
+                    let ghost delta=crate::frame_work_budget::per_call_delta(self.b@,frame);
+                    // Δ_n span facts, isolated in their own query (keeps this very
+                    // large function's main query under the solver budget).
+                    assert(src0.concat().len()<=delta && 12*src0.seg_count()<=delta && delta>=38
+                        && self.doc.ihdr.interlace<=1 && crate::layout_model::bits(self.doc.ihdr.view())<=64) by {
+                        reveal(crate::frame_work_budget::per_call_delta);
+                        reveal(crate::frame_work_budget::reader_stop);
                         crate::frame_state::source_result(self.b@,self.doc);
                         crate::frame_transport_model::select_frame(self.b@,self.doc.view(),
                             crate::frame_transport_model::header_end(self.b@),job.index as nat);
@@ -2236,20 +2361,18 @@ impl<'a> Frames<'a> {
                         src0.reader_span_facts();
                         crate::frame_work_budget::reader_span(self.b@,fs,true);
                         let rs=crate::frame_work_budget::reader_stop(self.b@,fs,true);
-                        let delta=crate::frame_work_budget::per_call_delta(self.b@,frame);
                         assert(fs==frame.control_offset+38);
-                        assert(fs<=self.b@.len());
                         assert(delta==(rs-frame.control_offset) as nat);
-                        assert(rs>=fs);
-                        assert(delta>=38);
-                        assert(src0.concat().len()<=delta);
-                        assert(12*src0.seg_count()<=delta);
-                        assert(crate::layout_model::bits(self.doc.ihdr.view())<=64);
-                        assert(self.doc.ihdr.interlace<=1);
-                        crate::frame_work_budget::per_call_image_fits(w0,*work,
+                    }
+                    // Format-error path: the decode alone fits the per-call budget
+                    // (the advance never runs on that path). Isolated query.
+                    assert(mid.steps() <= w0.steps()
+                        + crate::frame_work_budget::per_call_bound(self.b@,frame)) by {
+                        reveal(crate::frame_work_budget::per_call_bound);
+                        reveal(crate::frame_work_budget::per_call_delta);
+                        crate::frame_work_budget::per_call_image_fits(w0,mid,
                             self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
                             f.w as nat,f.h as nat,src0.concat().len(),src0.seg_count(),delta);
-                        // A_n: control dimensions equal the modeled frame's.
                         crate::frame_transport_model::control_fields(frame,f.view());
                     }
                     proof {assert(iterdata::frame_data(self.b@,self.doc.view(),self.pol,job.index as nat)==Some(decoded));}
@@ -2262,12 +2385,32 @@ impl<'a> Frames<'a> {
                         }
                         return Err(TryError::Format(e));
                     },Ok(())=>{}}
-                    // Carry the drained data reader's chunk boundary forward: it
-                    // selects the same next fcTL as this frame's data start, so
-                    // the next call's selector resumes past this frame's chunks.
-                    let bnd=src.boundary();
-                    proof {crate::reader::DataReader::start_pos_preserved(src0,src);}
-                    *out_boundary=bnd;
+                    // Milestone 0: the drained reader may stop SHORT of the next
+                    // fcTL (IgnoreTail / any early-Ok inflate leaves trailing
+                    // in-span empty chunks). Advance to the next fcTL HERE,
+                    // counting each trailing chunk into THIS call's `work` — so
+                    // frame n's trailing chunks are charged to Δ_n, not Δ_{n+1}.
+                    // The advance is a suffix of frame n's own reader chunks
+                    // (`adv ≤ seg_count`, `12·seg_count ≤ Δ_n`), absorbed by the
+                    // span-coefficient slack. Each obligation is an isolated query.
+                    // Establish the helper's drained-reader and Δ_n / A_n
+                    // preconditions here (cheap: all are decode/job hypotheses),
+                    // then run the advance in `advance_past_frame`'s own query.
+                    let ghost z=src0.concat().len();
+                    let ghost segs=src0.seg_count();
+                    assert(src.wf() && src.is_fdat() && src.bytes()==self.b@
+                        && src.start_pos()==crate::frame_transport_model::frame_start(self.b@,frame)
+                        && src.seg_count()==segs
+                        && frame.width>=1 && frame.height>=1
+                        && crate::work::image_bound(w0,*work,z,
+                            crate::layout_model::raw(self.doc.ihdr.interlace,crate::layout_model::bits(self.doc.ihdr.view()),
+                                frame.width as nat,frame.height as nat),segs,128)) by {
+                        reveal(crate::work::image_bound);
+                        crate::reader::DataReader::start_pos_preserved(src0,src);
+                        crate::frame_transport_model::control_fields(frame,f.view());
+                    }
+                    let out=self.advance_past_frame(&src,job.index,Ghost(w0),Ghost(z),Ghost(segs),Ghost(delta),work);
+                    *out_boundary=out;
                 }
         proof {
             if job.effective_dispose==2 {composite::drawing_restores_before(before,self.canvas@,self.saved_pixels().unwrap(),w as nat,composite::rect(f.x,f.y,f.w,f.h),f.blend==1);}
@@ -2317,6 +2460,10 @@ impl<'a> Frames<'a> {
         let ghost original=self.canvas@;
         let ghost reference=self.snapshot@;
         proof {paint::reference_disposal(original,self.saved_pixels(),reference,self.doc.ihdr.w as nat,previous_regions(job.previous));}
+        // Milestone 0: capture the reuse resume's pin before `job` is moved into
+        // draw_selected (the reuse template is committed as-is). Isolate the wf
+        // reveal in a `by` block so the whole body pays no fuel for it.
+        proof {assert(reuse ==> template.pinned(self.doc)) by {reveal(crate::frame_state::FrameJob::wf);}}
         proof {activity.record(crate::frame_activity::Site::DisposeSave);}
         self.dispose_and_save(job.previous,(f.x,f.y,f.w,f.h),job.effective_dispose);
         let mut bnd=0usize;
@@ -2337,6 +2484,20 @@ impl<'a> Frames<'a> {
         // Reuse keeps the template (its data was drained by the constructor's
         // default-image pass); otherwise resume at the carried forward boundary.
         let resume=if reuse {template} else {crate::frame_state::resume_state(self.b,&self.doc,k,bnd,f,disp)};
+        proof {
+            // Milestone 0: the committed resume is positionally pinned. Reuse
+            // commits the template (pinned via FrameJob::wf, captured above).
+            // Otherwise the moved advance set `bnd` to fcTL_{k+1} exactly
+            // (draw_selected's pin postcondition), which resume_state turns into
+            // the pin via its conditional ensures.
+            if reuse {
+                assert(resume==template);
+            } else {
+                assert((k as nat+1>=self.doc.frame_ranges@.len())
+                    || bnd as nat==self.doc.frame_ranges@[k as int+1].control_offset);
+            }
+            assert(resume.pinned(self.doc));
+        }
         self.commit_source(resume);
         Ok(events)
     }

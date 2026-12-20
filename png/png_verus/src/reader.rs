@@ -97,6 +97,7 @@ impl<'a> DataReader<'a> {
     pub(crate) proof fn start_pos_preserved(before: Self,after: Self)
         requires after.source_frame()==before.source_frame(),
         ensures after.start_pos()==before.start_pos(),after.bytes()==before.bytes(),
+            after.is_fdat()==before.is_fdat(),
     {}
     fn at(b: &'a [u8], start: usize, fdat: bool) -> (r: Self)
         requires b.len() <= SEGMENT_BYTES_MAX,
@@ -210,6 +211,26 @@ impl<'a> DataReader<'a> {
         }
         self.next
     }
+
+    /// Milestone 0: the reader chunks still remaining from the (post-decode)
+    /// forward boundary `next` are at most the reader's total segment count.
+    /// Not-done: `entered + reader_count(next) == total`, so `reader_count(next)
+    /// = total − entered ≤ total`. Done: `state_wf` records that `reader_chunk`
+    /// is `None` at `next`, so `reader_count(next) = 0`. This bounds the moved
+    /// selector advance (`advance_to_fctl`, charged `reader_count(b,next,true)`)
+    /// by `seg_count`, which the Δ_n span relation `12·seg_count ≤ Δ_n` caps.
+    pub(crate) proof fn remaining_le_count(&self)
+        requires self.wf(), self.is_fdat(),
+        ensures reader_count(self.bytes(), self.next_pos(), true) <= self.seg_count(),
+    {
+        assert(self.state_wf());
+        if self.done {
+            assert(model::reader_chunk(self.b@, self.next as nat, self.fdat).is_none());
+            assert(reader_count(self.b@, self.next as nat, true) == 0);
+        } else {
+            assert(self.entered@ + reader_count(self.b@, self.next as nat, self.fdat) == self.total@);
+        }
+    }
 }
 
 impl<'a> Segments for DataReader<'a> {
@@ -231,6 +252,11 @@ impl<'a> Segments for DataReader<'a> {
         && frame::next_frame(self.b@, self.next as nat) == frame::next_frame(self.b@, self.start as nat)
         && if self.done {
             self.entered@ == self.total@ && self.source@ == self.prefix@
+            // Milestone 0: a drained reader has halted at a terminal chunk
+            // (the next fcTL, IEND, or a framing error), so no reader chunk
+            // remains from `next`. This lets `remaining_le_count` bound the
+            // moved selector advance by `seg_count` on the fully-drained path.
+            && model::reader_chunk(self.b@, self.next as nat, self.fdat).is_none()
         } else {
             self.entered@ + reader_count(self.b@, self.next as nat, self.fdat) == self.total@
             && self.source@ == self.prefix@ + self.b@.subrange(self.pos as int, self.end as int)
@@ -325,6 +351,67 @@ pub(crate) fn next_fctl(b: &[u8], start: usize) -> (r: Option<usize>)
                 if type_is(&c.ty,b'f',b'c',b'T',b'L') {return Some(p);}
                 p=c.next;
             },Err(_)=>return None,
+        }
+    }
+}
+
+/// Milestone 0: advance from the drained reader boundary `start` to the next
+/// fcTL, charging ONE core step per in-frame reader chunk scanned (never segment
+/// work). This is the selector scan MOVED out of the SUCCEEDING call: `next_fctl`
+/// used to run on call n+1 and scan frame n's trailing in-span chunks, charging
+/// them to Δ_{n+1}. Counting them here, inside frame n's own `work`, attributes
+/// them to Δ_n. The total core charge equals `reader_count(b,start,true)` — one
+/// per reader chunk up to the stopping fcTL/IEND — identical to the chunks the
+/// frame's own data reader covers, so no CRC is read and no byte is decoded.
+pub(crate) fn advance_to_fctl(b: &[u8], start: usize, work: &mut crate::work::Work) -> (r: Option<usize>)
+    ensures match r {
+        None => frame::next_frame(b@, start as nat).is_none(),
+        Some(q) => q < b.len() && frame::next_frame(b@, start as nat) == Some(q as nat),
+    },
+    final(work).seg_steps@ == old(work).seg_steps@,
+    // THEOREMS.md:68 counts EVERY concrete loop-body iteration, including the
+    // one that returns at the terminal fcTL/IEND/error chunk. The loop runs one
+    // body iteration per reader chunk PLUS the terminal returning iteration, so
+    // the charge is reader_count + 1. The charge is at loop entry, so the
+    // returning iteration is counted.
+    final(work).core_steps@ == old(work).core_steps@ + reader_count(b@, start as nat, true) + 1,
+{
+    let mut p = start;
+    proof { frame::next_frame_bounds(b@, start as nat); }
+    loop
+        invariant
+            frame::next_frame(b@, start as nat) == frame::next_frame(b@, p as nat),
+            work.seg_steps@ == old(work).seg_steps@,
+            // Checked at the loop head, BEFORE this iteration's entry charge.
+            work.core_steps@ + reader_count(b@, p as nat, true)
+                == old(work).core_steps@ + reader_count(b@, start as nat, true),
+        decreases if p <= b.len() { b.len() - p + 1 } else { 0 },
+    {
+        // Charge the body iteration at entry, so the returning (terminal)
+        // iteration is counted exactly like every chunk iteration.
+        work.core(1);
+        match frame_at(b, p) {
+            Ok(c) => {
+                if type_is(&c.ty, b'I', b'E', b'N', b'D') {
+                    proof { assert(reader_count(b@, p as nat, true) == 0); }
+                    return None;
+                }
+                if type_is(&c.ty, b'f', b'c', b'T', b'L') {
+                    proof { assert(reader_count(b@, p as nat, true) == 0); }
+                    return Some(p);
+                }
+                proof {
+                    // A non-IEND/fcTL chunk is a reader chunk whose successor is
+                    // c.next, so one step of reader_count peels here.
+                    assert(reader_count(b@, p as nat, true)
+                        == 1 + reader_count(b@, c.next as nat, true));
+                }
+                p = c.next;
+            },
+            Err(_) => {
+                proof { assert(reader_count(b@, p as nat, true) == 0); }
+                return None;
+            },
         }
     }
 }

@@ -133,6 +133,33 @@ pub proof fn successor_bridge(b: Seq<u8>, doc: m::Doc, root: nat, succ: nat)
     }
 }
 
+/// Milestone 0 advance bridge. After the moved selector scan (`advance_to_fctl`)
+/// walks from the drained boundary `bnd` to the next fcTL (`out`), this closes
+/// the two facts `finish_job` needs: the carried-forward boundary still selects
+/// the same next fcTL (resume_state's precondition), and when a next frame
+/// exists `out` is EXACTLY its control offset (the positional pin). Packaged as
+/// a sibling lemma so `draw_selected` pays no inline transport fuel.
+pub proof fn advance_pin(b: Seq<u8>, doc: m::Doc, root: nat, index: nat, bnd: nat, out: nat, some: bool)
+    requires
+        transport::result(b, doc, root),
+        index < doc.frames.len(),
+        transport::next_frame(b, bnd)
+            == transport::next_frame(b, transport::frame_start(b, doc.frames[index as int])),
+        some ==> transport::next_frame(b, bnd) == Some(out) && out < b.len(),
+        !some ==> transport::next_frame(b, bnd).is_none() && out == bnd,
+    ensures
+        transport::next_frame(b, out)
+            == transport::next_frame(b, transport::frame_start(b, doc.frames[index as int])),
+        (index + 1 < doc.frames.len()) ==> out == doc.frames[(index + 1) as int].control_offset,
+{
+    transport::resume_cursor_wf(b, doc, root, index, bnd);
+    if index + 1 < doc.frames.len() {
+        // next_frame(bnd) == Some(control_offset[k+1]) ⇒ `some`, and out is it.
+        transport::select_frame(b, doc, root, index + 1);
+        fctl_fixed_point(b, doc.frames[(index + 1) as int]);
+    }
+}
+
 /// A single accepted frames-walk step preserves every existing frame's control
 /// offset and, when it appends a frame, sets that frame's control offset to the
 /// chunk position it stepped from. The capture invariant rides on this.
