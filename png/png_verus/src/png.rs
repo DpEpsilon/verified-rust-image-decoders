@@ -551,6 +551,17 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
         !frames && *pol==STRICT ==> match r {Ok((doc,raw,_))=>
             crate::work::still_shape(b@).0==raw.len()
             && crate::work::still_shape(b@).1==(doc.ihdr.w as nat)*(doc.ihdr.h as nat),_=>true},
+        // Milestone 1: the STRICT-pinned `still_shape` bound above is the STRICT
+        // corollary of this policy-independent form. The loop counts are the
+        // same for every option tuple (policy drives event recording and
+        // recovery, not which loops run), so the still-path work bound holds for
+        // EVERY record, stated against the ACTUAL returned document's raw size
+        // and area (sound where a lenient policy recovers a document STRICT does
+        // not). Discharged directly from the unguarded inner bounds of
+        // `callers::still_work` and `reserve_image_work` (no STRICT needed).
+        !frames ==> match r {Ok((doc,raw,_))=>crate::work::core_bound(*old(work),*final(work),
+            (16*b.len()+263+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)
+                +8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) as nat),_=>true},
         *pol==STRICT ==> final(ev).view()==crate::document_model::no_events(),
         frames && *pol==STRICT ==> crate::frame_equivalence::request_bounds(b@),
         !frames ==> crate::policy_still_equivalence::header_facts(b@,*pol,wide),
@@ -568,6 +579,10 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
     hide(Doc::wf);hide(crate::transport_model::idat_result);hide(crate::layout_model::raw);
     hide(crate::document_model::MWF_p);hide(crate::document_model::MW_p);
     let result=if frames {crate::callers::frames(b,pol,ev,cap,cap0)}else{crate::callers::still_work(b,pol,ev, work)};
+    // Milestone 1: on the still path, `still_work` charged `work` by at most
+    // 16*|b|+256 (unguarded, policy-independent). Snapshot here to chain with
+    // the reserve charge into the doc-form bound without STRICT.
+    let ghost w_mid=*work;
     proof {
         if !frames && *pol==STRICT {
             crate::walk_policy::profiles_project_exactly();
@@ -612,7 +627,25 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
         assert(out_bytes<=8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) by (nonlinear_arith)
             requires out_bytes==(if wide {8int}else{4int})*(doc.ihdr.w as int)*(doc.ihdr.h as int);
     }
-    match reserve_image_work(&doc,out_bytes,trace, work) {
+    let rr=reserve_image_work(&doc,out_bytes,trace, work);
+    proof {
+        // Chain the two unguarded core_bound facts for the still path: entry ->
+        // w_mid (still_work, <= 16*|b|+256) and w_mid -> final (reserve_image_work,
+        // <= 7 + raw(doc) + out_bytes, with out_bytes <= 8*w*h). core_bound is
+        // additive and seg is preserved by both, so the sum bound holds for every
+        // policy, stated against the actual returned document.
+        if !frames {
+            assert(out_bytes<=8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) by (nonlinear_arith)
+                requires out_bytes==(if wide {8int}else{4int})*(doc.ihdr.w as int)*(doc.ihdr.h as int);
+            assert(crate::work::core_bound(*old(work),w_mid,(16*b.len()+256) as nat));
+            assert(crate::work::core_bound(w_mid,*work,
+                (7+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)+out_bytes) as nat));
+            assert(crate::work::core_bound(*old(work),*work,
+                (16*b.len()+263+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)
+                    +8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) as nat));
+        }
+    }
+    match rr {
         Err(e)=>Err(e),Ok((raw,out))=>Ok((doc,raw,out)),
     }
 }
@@ -1567,7 +1600,13 @@ impl<'a> Frames<'a> {
         self.state=resume;
     }
 
-    fn ensure_saved(&mut self,needed: bool,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>) -> (r: Result<(),TryError>)
+    // Milestone 1: the Saved reservation's `try_zeroed(Saved, 4*N)` fills 4*N =
+    // canvas.len() zero bytes on success; charge that into the (parallel) paint
+    // `work` (THEOREMS.md:68: a fill of k elements adds k). A failed reservation
+    // fills nothing, so it charges zero (Saved-OOM zero-work). The early-return
+    // paths (no reservation attempted) charge zero too. `charge == fill count`
+    // is the work ensures.
+    fn ensure_saved(&mut self,needed: bool,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<(),TryError>)
         requires old(self).source_wf(),old(self).buffers_wf(),old(self).allocation_wf(),old(self).state.done(),
             needed && old(self).saved.is_none() ==> old(self).log_view().len()==2,
         ensures final(self).source_wf(),final(self).history==old(self).history,final(self).pixel_history==old(self).pixel_history,final(self).buffers_wf(),final(self).allocation_wf(),
@@ -1583,6 +1622,9 @@ impl<'a> Frames<'a> {
             r.is_err() ==> needed && old(self).saved.is_none(),
             r.is_err() ==> matches!(r,Err(TryError::OutOfMemory(_))) && final(self).saved.is_none(),
             r.is_err() ==> crate::alloc_guard::sites::log_tied(r,final(self).log_view()),
+            final(work).core_steps@==old(work).core_steps@
+                +(if needed && old(self).saved.is_none() && r.is_ok() {old(self).canvas@.len()}else{0nat}),
+            final(work).seg_steps@==old(work).seg_steps@,
     {
         proof {
             reveal(Frames::source_wf);reveal(Frames::buffers_wf);
@@ -1600,7 +1642,7 @@ impl<'a> Frames<'a> {
         proof {activity.record(crate::frame_activity::Site::ReserveSaved);}
         let result=reserve_saved(n,Tracked(self.log.borrow_mut()));
         proof {iterlog::append_saved(prior,self.raw@.len(),n as nat,result.is_ok());}
-        match result {Err(e)=>Err(e),Ok(v)=>{self.saved=Some(v);Ok(())}}
+        match result {Err(e)=>Err(e),Ok(v)=>{work.core(n);self.saved=Some(v);Ok(())}}
 
     }
 
@@ -1789,16 +1831,25 @@ pub(crate) fn receiver_source_witness(b: &[u8], pol: &Policy, raw: Vec<u8>, canv
     }}
 }
 
-fn zero_all(out: &mut [u8])
+// Milestone 1 (Astra review): charge one core step per byte written INSIDE the
+// loop, so the charge is machine-tied to the concrete iteration count
+// (THEOREMS.md:68/:7) rather than to the slice width asserted after the fact.
+// The loop runs exactly `out.len()` iterations, so the core delta equals the
+// element count the fill actually wrote.
+fn zero_all(out: &mut [u8],work: &mut crate::work::Work)
     ensures final(out).len()==old(out).len(),
         forall|j: int| 0<=j<final(out).len() ==> #[trigger] final(out)[j]==0,
+        final(work).core_steps@==old(work).core_steps@+old(out).len(),
+        final(work).seg_steps@==old(work).seg_steps@,
 {
+    let ghost core0=work.core_steps@;
     let n=out.len();let mut i=0usize;
     while i<n
         invariant i<=n,out.len()==n,
+            work.core_steps@==core0+(i as nat),work.seg_steps@==old(work).seg_steps@,
             forall|j: int| 0<=j<i ==> #[trigger] out[j]==0,
         decreases n-i,
-    {out[i]=0;i+=1;}
+    {work.core(1);out[i]=0;i+=1;}
 }
 
 impl<'a> Frames<'a> {
@@ -1989,7 +2040,12 @@ impl<'a> Frames<'a> {
         }
         assert(canvas.len()==output_len);
         if doc.actl.is_some() && !doc.info.default_is_frame {
-            zero_all(&mut canvas);
+            // Constructor canvas clear: this prefix discards its local Work
+            // (constructor charge is M3/gap-(c)), so charge the fill into a fresh
+            // scratch — threading work into zero_all forces no constructor-Work
+            // change this milestone.
+            let mut clear_work=crate::work::Work::new();
+            zero_all(&mut canvas,&mut clear_work);
             proof {paint::initial_transparent(b@,doc.view(),pol,canvas@);}
         }else{proof {paint::initial_decoded(b@,doc.view(),pol,canvas@,default_z);}}
         proof {iterdata::constructor_default(b@,doc.view(),pol);iterdata::from_walk_rule(b@,iterdata::constructor_doc(doc.view()),pol);}
@@ -2082,10 +2138,104 @@ impl<'a> Frames<'a> {
         self.source_context();
     }
 
+    // Milestone 1: the disposal half of dispose_and_save, factored into its own
+    // solver query (dispose_and_save already sat near the rlimit before the paint
+    // work was threaded). Applies the prior frame's effective disposal to its
+    // rectangle (A_{n−1}) and charges `rect_cost(pw,ph)` of the (parallel) paint
+    // `work`; dispose∉{1,2} charges nothing.
+    #[verifier::spinoff_prover]
+    fn dispose_prev(&mut self,prev: crate::frame_state::Previous,work: &mut crate::work::Work)
+        requires old(self).source_wf(),old(self).buffers_wf(),old(self).state.done(),old(self).restores_previous(prev),
+            crate::frame_state::previous_fits(prev,old(self).doc.ihdr.view()),
+            crate::frame_state::previous_needs_saved(prev) ==> old(self).saved.is_some(),
+        ensures final(self).source_wf(),final(self).buffers_wf(),
+            final(self).history==old(self).history,final(self).pixel_history==old(self).pixel_history,final(self).log_view()==old(self).log_view(),
+            old(self).allocation_wf() ==> final(self).allocation_wf(),final(self).doc==old(self).doc,
+            final(self).b==old(self).b,final(self).pol==old(self).pol,final(self).base==old(self).base,
+            final(self).state==old(self).state,final(self).raw==old(self).raw,
+            final(self).saved==old(self).saved,final(self).snapshot==old(self).snapshot,
+            prev.is_none() ==> final(self).canvas@==old(self).canvas@,
+            composite::dispose_regions(old(self).canvas@,old(self).saved_pixels(),old(self).doc.ihdr.w as nat,previous_regions(prev))==Some(final(self).canvas@),
+            crate::frame_state::previous_needs_saved(prev) ==> old(self).snapshot@.is_some()
+                && final(self).canvas@==old(self).snapshot@.unwrap(),
+            final(work).core_steps@==old(work).core_steps@
+                +(match prev {Some(((_px,_py,pw,ph),d))=>if d==1||d==2 {rect_cost(pw as nat,ph as nat)}else{0nat},None=>0nat}),
+            final(work).seg_steps@==old(work).seg_steps@,
+    {
+        hide(rect_cost);
+        let ghost before_source=*self;
+        proof {reveal(Frames::buffers_wf);crate::limits::caps_ok();}
+        let w=self.doc.ihdr.w;let h=self.doc.ihdr.h;
+        let ghost disposed=composite::dispose_regions(self.canvas@,self.saved_pixels(),w as nat,previous_regions(prev));
+        if let Some(((px,py,pw,ph),dispose))=prev {
+            proof {
+                assert(4*(py as int+ph as int)*(w as int)<=self.canvas.len()) by (nonlinear_arith)
+                    requires py as int+ph as int<=h,0<=w,self.canvas.len()==4*(w as int)*(h as int);
+            }
+            if dispose==1 {clear_rect(&mut self.canvas,w,px,py,pw,ph,work);}
+            else if dispose==2 {
+                proof {composite::saved_before_frame_restore(self.canvas@,self.saved_pixels(),self.snapshot@,w as nat,composite::rect(px,py,pw,ph));}
+                assert(self.saved.is_some());
+                if let Some(s)=&self.saved {copy_rect(&mut self.canvas,s,w,px,py,pw,ph,work);}
+            }
+        }
+        proof {assert(disposed==Some(self.canvas@));Frames::source_unchanged(before_source,*self);}
+    }
+
+    // Milestone 1: the op==2 save half of dispose_and_save, factored into its own
+    // solver query. Snapshots the (post-disposal) canvas into `saved` over the
+    // current frame's rectangle (A_n) and charges `rect_cost(rw,rh)` of the paint
+    // `work`. The canvas itself is unchanged by the save.
+    #[verifier::spinoff_prover]
+    fn save_snapshot(&mut self,current: (u32,u32,u32,u32),work: &mut crate::work::Work)
+        requires old(self).source_wf(),old(self).buffers_wf(),old(self).state.done(),
+            crate::frame_state::previous_fits(Some((current,2u8)),old(self).doc.ihdr.view()),
+            old(self).saved.is_some(),
+        ensures final(self).source_wf(),final(self).buffers_wf(),
+            final(self).history==old(self).history,final(self).pixel_history==old(self).pixel_history,final(self).log_view()==old(self).log_view(),
+            old(self).allocation_wf() ==> final(self).allocation_wf(),final(self).doc==old(self).doc,
+            final(self).b==old(self).b,final(self).pol==old(self).pol,final(self).base==old(self).base,
+            final(self).state==old(self).state,final(self).raw==old(self).raw,
+            final(self).canvas@==old(self).canvas@,
+            final(self).saved.is_some(),
+            final(self).snapshot@==Some(final(self).canvas@),
+            match final(self).saved {Some(s)=>composite::snapshot_effect(s@,final(self).canvas@,
+                old(self).doc.ihdr.w as nat,composite::rect(current.0,current.1,current.2,current.3)),None=>false},
+            final(work).core_steps@==old(work).core_steps@+rect_cost(current.2 as nat,current.3 as nat),
+            final(work).seg_steps@==old(work).seg_steps@,
+    {
+        hide(rect_cost);
+        let ghost before_source=*self;
+        proof {reveal(Frames::buffers_wf);crate::limits::caps_ok();}
+        let w=self.doc.ihdr.w;let h=self.doc.ihdr.h;
+        proof {self.snapshot=Ghost(Some(self.canvas@));}
+        let (x,y,rw,rh)=current;
+        proof {
+            assert(4*(y as int+rh as int)*(w as int)<=self.canvas.len()) by (nonlinear_arith)
+                requires y as int+rh as int<=h,0<=w,self.canvas.len()==4*(w as int)*(h as int);
+        }
+        assert(self.saved.is_some());
+        if let Some(s)=self.saved.as_mut() {
+            let ghost prior=s@;
+            copy_rect(s,&self.canvas,w,x,y,rw,rh,work);
+            proof {
+                composite::matching_restore(self.canvas@,self.canvas@,prior,w as nat,composite::rect(x,y,rw,rh));
+                assert(composite::copy_rect(self.canvas@,self.canvas@,w as nat,composite::rect(x,y,rw,rh))=~=self.canvas@);
+            }
+        }
+        proof {Frames::source_unchanged(before_source,*self);}
+    }
+
     /// Exact pre-paint rectangle disposal and snapshot restore effect. The
     /// integrated MK relation to preceding source-frame pixels remains separate.
-    #[verifier::spinoff_prover]
-    fn dispose_and_save(&mut self,prev: crate::frame_state::Previous,current: (u32,u32,u32,u32),op: u8)
+    // Milestone 1: thread the (parallel) paint `work` through disposal and save.
+    // The prior frame's disposal (clear/copy of its rectangle, area A_{n−1}) and
+    // the op==2 snapshot save (copy of the current rectangle, area A_n) each
+    // charge `h + 4*w*h` of their respective rectangle; the aggregate charge is
+    // the sum, stated exactly below. No disposal (dispose∉{1,2}) and no save
+    // (op!=2) charge nothing. The two halves run in their own solver queries
+    // (dispose_prev / save_snapshot); this function is their thin composition.
+    fn dispose_and_save(&mut self,prev: crate::frame_state::Previous,current: (u32,u32,u32,u32),op: u8,work: &mut crate::work::Work)
         requires old(self).source_wf(),old(self).buffers_wf(),old(self).state.done(),old(self).restores_previous(prev),
             crate::frame_state::previous_fits(prev,old(self).doc.ihdr.view()),
             crate::frame_state::previous_fits(Some((current,op)),old(self).doc.ihdr.view()),
@@ -2103,41 +2253,17 @@ impl<'a> Frames<'a> {
                 && final(self).canvas@==old(self).snapshot@.unwrap(),
             op==2 ==> match final(self).saved {Some(s)=>composite::snapshot_effect(s@,final(self).canvas@,
                 old(self).doc.ihdr.w as nat,composite::rect(current.0,current.1,current.2,current.3)),None=>false},
+            // Milestone 1 charge-equals-count: disposal rectangle (A_{n−1}) plus
+            // the op==2 save rectangle (A_n), each `h + 4*w*h`.
+            final(work).core_steps@==old(work).core_steps@
+                + (match prev {Some(((_px,_py,pw,ph),d))=>if d==1||d==2 {rect_cost(pw as nat,ph as nat)}else{0nat},None=>0nat})
+                + (if op==2 {rect_cost(current.2 as nat,current.3 as nat)}else{0nat}),
+            final(work).seg_steps@==old(work).seg_steps@,
     {
-        let ghost before_source=*self;
-        proof {reveal(Frames::buffers_wf);crate::limits::caps_ok();}
-        let w=self.doc.ihdr.w;let h=self.doc.ihdr.h;
-        let ghost disposed=composite::dispose_regions(self.canvas@,self.saved_pixels(),w as nat,previous_regions(prev));
-        if let Some(((px,py,pw,ph),dispose))=prev {
-            proof {
-                assert(4*(py as int+ph as int)*(w as int)<=self.canvas.len()) by (nonlinear_arith)
-                    requires py as int+ph as int<=h,0<=w,self.canvas.len()==4*(w as int)*(h as int);
-            }
-            if dispose==1 {clear_rect(&mut self.canvas,w,px,py,pw,ph);}
-            else if dispose==2 {
-                proof {composite::saved_before_frame_restore(self.canvas@,self.saved_pixels(),self.snapshot@,w as nat,composite::rect(px,py,pw,ph));}
-                if let Some(s)=&self.saved {copy_rect(&mut self.canvas,s,w,px,py,pw,ph);}
-            }
-        }
-        proof {assert(disposed==Some(self.canvas@));}
+        self.dispose_prev(prev,work);
         if op==2 {
-            proof {self.snapshot=Ghost(Some(self.canvas@));}
-            let (x,y,rw,rh)=current;
-            proof {
-                assert(4*(y as int+rh as int)*(w as int)<=self.canvas.len()) by (nonlinear_arith)
-                    requires y as int+rh as int<=h,0<=w,self.canvas.len()==4*(w as int)*(h as int);
-            }
-            if let Some(s)=self.saved.as_mut() {
-                let ghost prior=s@;
-                copy_rect(s,&self.canvas,w,x,y,rw,rh);
-                proof {
-                    composite::matching_restore(self.canvas@,self.canvas@,prior,w as nat,composite::rect(x,y,rw,rh));
-                    assert(composite::copy_rect(self.canvas@,self.canvas@,w as nat,composite::rect(x,y,rw,rh))=~=self.canvas@);
-                }
-            }
+            self.save_snapshot(current,work);
         }
-        proof {Frames::source_unchanged(before_source,*self);}
-
     }
 
     /// Keep the independent IDAT source/normalization equation out of the
@@ -2330,7 +2456,8 @@ impl<'a> Frames<'a> {
                 let mut fev=self.base;
                 if job.reader.is_none() {
                     proof {activity.record(crate::frame_activity::Site::NormalizeReused);}
-                    normalize_reused(&mut self.canvas,f.blend==1);
+                    let mut paint_work=crate::work::Work::new();
+                    normalize_reused(&mut self.canvas,f.blend==1,&mut paint_work);
                     proof {self.reused_values(job,before);}
                 }else {
                     let mut src=job.reader.unwrap();
@@ -2466,7 +2593,12 @@ impl<'a> Frames<'a> {
         // reveal in a `by` block so the whole body pays no fuel for it.
         proof {assert(reuse ==> template.pinned(self.doc)) by {reveal(crate::frame_state::FrameJob::wf);}}
         proof {activity.record(crate::frame_activity::Site::DisposeSave);}
-        self.dispose_and_save(job.previous,(f.x,f.y,f.w,f.h),job.effective_dispose);
+        // Milestone 1: the disposal/save paint charges go to a SEPARATE
+        // (parallel) counter, kept out of the M0 per-call postcondition `work`
+        // (which carries only the decode/advance charge of C_CALL*(Delta_n+A_n));
+        // Milestone 2 forwards the full total atomically.
+        let mut paint_work=crate::work::Work::new();
+        self.dispose_and_save(job.previous,(f.x,f.y,f.w,f.h),job.effective_dispose,&mut paint_work);
         let mut bnd=0usize;
         let events=match self.draw_selected(job,&mut bnd,Tracked(activity),work) {Ok(events)=>events,Err(e)=>return Err(e)};
         proof {
@@ -2627,7 +2759,8 @@ impl<'a> Frames<'a> {
                     assert(wanted==(k>0 && f.dispose==2));
                     if job.reader.is_none() {assert(k==0);assert(job.previous.is_none());assert(self.initial_pixels());}
                 }
-                match self.ensure_saved(k>0 && f.dispose==2,Tracked(activity)) {Ok(())=>{},Err(e)=>{
+                let mut paint_work=crate::work::Work::new();
+                match self.ensure_saved(k>0 && f.dispose==2,Tracked(activity),&mut paint_work) {Ok(())=>{},Err(e)=>{
                     let ghost next_history=iterdata::History {calls:prior_history.calls+1,returned:prior_history.returned,phase:iterdata::Phase::Oom};
                 proof {
                     iterdata::history_oom(self.b@,self.doc.view(),self.pol,prior_history);
@@ -3016,28 +3149,44 @@ fn decode_frame_image<S: inflate_verus::Segments>(
 }
 
 /// Expose only the complete normalization equation to the combined frame query.
-fn normalize_reused(canvas: &mut [u8],blend: bool)
+// Milestone 1 (paint instrumentation): `normalize_reused` is the reuse path's
+// only paint loop. It charges one core step per canvas pixel (`N =
+// canvas.len()/4`) — THEOREMS.md:68's per-iteration count for the `zero_alpha`
+// pass — and nothing when `blend` is false (no loop runs). The charge is taken
+// into a SEPARATE (parallel) `work` from the M0 per-call postcondition counter;
+// Milestone 2 forwards it. `charge == loop count` is the ensures below.
+fn normalize_reused(canvas: &mut [u8],blend: bool,work: &mut crate::work::Work)
     requires old(canvas).len()<=crate::alloc_guard::MAX_BYTES,
     ensures final(canvas).len()==old(canvas).len(),
         final(canvas)@==if blend {composite::zero_alpha(old(canvas)@)}else{old(canvas)@},
-{if blend {zero_alpha_rgb(canvas);}}
+        final(work).core_steps@==old(work).core_steps@+(if blend {old(canvas)@.len()/4}else{0nat}),
+        final(work).seg_steps@==old(work).seg_steps@,
+{if blend {zero_alpha_rgb(canvas,work);}}
 
-fn zero_alpha_rgb(canvas: &mut [u8])
+fn zero_alpha_rgb(canvas: &mut [u8],work: &mut crate::work::Work)
     requires old(canvas).len()<=crate::alloc_guard::MAX_BYTES,
     ensures final(canvas)@==composite::zero_alpha(old(canvas)@),
         forall|p: nat| 4*p+4<=old(canvas).len() ==> #[trigger] final(canvas)@.subrange((4*p) as int,(4*p+4) as int)
             ==composite::over(old(canvas)@.subrange((4*p) as int,(4*p+4) as int),seq![0u8,0u8,0u8,0u8]),
+        // Milestone 1: one core step per pixel iteration; the loop runs exactly
+        // `canvas.len()/4` times (i steps by 4 from 0 to canvas.len()).
+        final(work).core_steps@==old(work).core_steps@+old(canvas)@.len()/4,
+        final(work).seg_steps@==old(work).seg_steps@,
 {
     proof {crate::limits::caps_ok();}
     let ghost before=canvas@;
+    let ghost core0=work.core_steps@;
     let n=canvas.len();let mut i=0usize;
     while i+3<n
         invariant i<=n,i%4==0,canvas.len()==n,n<=crate::alloc_guard::MAX_BYTES,before.len()==n,
+            work.core_steps@==core0+(i as nat)/4,work.seg_steps@==old(work).seg_steps@,
             forall|j: int| 0<=j<n ==> #[trigger] canvas[j]
                 ==if j<i && j%4<3 && before[4*(j/4)+3]==0 {0u8}else{before[j]},
         decreases n-i,
     {
         let ghost prior=canvas@;
+        work.core(1);
+        proof { assert((i as nat+4)/4==(i as nat)/4+1) by (nonlinear_arith) requires (i as nat)%4==0; }
         if canvas[i+3]==0 {canvas[i]=0;canvas[i+1]=0;canvas[i+2]=0;}
         proof {
             assert forall|j: int| 0<=j<n implies #[trigger] canvas[j]
@@ -3048,6 +3197,10 @@ fn zero_alpha_rgb(canvas: &mut [u8])
         i+=4;
     }
     proof {
+        // The loop stopped at the first multiple of 4 in [n-3, n], so i/4 == n/4
+        // (floor): exactly one iteration per pixel was charged.
+        assert((i as nat)/4==(n as nat)/4) by (nonlinear_arith)
+            requires (i as nat)%4==0,i<=n,i+3>=n;
         assert forall|j: int| 0<=j<n implies canvas@[j]==composite::zero_alpha(before)[j] by {
             if j>=i {composite::pixel_block(i as nat,j);}
         }
@@ -3075,15 +3228,29 @@ proof fn rectangle_row(cw: nat,x: nat,y: nat,w: nat,h: nat,row: nat,n: nat)
         requires (y+row)*cw+x+w<=(y+row+1)*cw,(y+row+1)*cw<=(y+h)*cw;
 }
 
+// Milestone 1: the per-rectangle paint cost `h + 4*w*h` (one outer row iteration
+// plus 4 bytes per pixel). Kept as a named spec so callers that only compose
+// several rectangle charges (dispose_and_save) can `hide` it and reason with
+// opaque terms, avoiding the nonlinear `4*w*h` product in their query; the leaf
+// primitives keep it transparent to discharge it against the loop count.
+pub open spec fn rect_cost(w: nat, h: nat) -> nat { h + 4*w*h }
+
 /// Clear precisely the preceding frame's rectangle, including all RGBA channels.
+// Milestone 1: charge `h + 4*w*h` core steps — one per outer row iteration plus
+// `4*w` per row for the `zero_all` fill of that row's rectangle bytes
+// (THEOREMS.md:68: a fill of k elements adds k). `charge == loop count` is the
+// work ensures. The charge lands in the caller's (parallel) `work`.
 #[verifier::spinoff_prover]
-fn clear_rect(canvas: &mut [u8],cw: u32,x: u32,y: u32,w: u32,h: u32)
+fn clear_rect(canvas: &mut [u8],cw: u32,x: u32,y: u32,w: u32,h: u32,work: &mut crate::work::Work)
     requires cw>=1,x as int+w as int<=cw,y as int+h as int<=u32::MAX,
         4*(y as int+h as int)*(cw as int)<=old(canvas).len()<=crate::alloc_guard::MAX_BYTES,
     ensures final(canvas)@==composite::clear_rect(old(canvas)@,cw as nat,composite::rect(x,y,w,h)),
+        final(work).core_steps@==old(work).core_steps@+rect_cost(w as nat,h as nat),
+        final(work).seg_steps@==old(work).seg_steps@,
 {
     proof {crate::limits::caps_ok();}
     let ghost before=canvas@;
+    let ghost core0=work.core_steps@;
     let ghost r=composite::rect(x,y,w,h);
     let n=canvas.len();let mut row=0u32;
     proof {assert(canvas@=~=composite::clear_rows(before,cw as nat,r,0));}
@@ -3091,13 +3258,20 @@ fn clear_rect(canvas: &mut [u8],cw: u32,x: u32,y: u32,w: u32,h: u32)
         invariant row<=h,canvas.len()==n,cw>=1,x as int+w as int<=cw,y as int+h as int<=u32::MAX,
             4*(y as int+h as int)*(cw as int)<=n<=crate::alloc_guard::MAX_BYTES,
             before.len()==n,r==composite::rect(x,y,w,h),
+            work.core_steps@==core0+(row as nat)+4*(w as nat)*(row as nat),
+            work.seg_steps@==old(work).seg_steps@,
             canvas@==composite::clear_rows(before,cw as nat,r,row as nat),
         decreases h-row,
     {
         proof {rectangle_row(cw as nat,x as nat,y as nat,w as nat,h as nat,row as nat,n as nat);}
         let o=4*((y+row) as usize*cw as usize+x as usize);
+        let bytes=4*(w as usize);
         let ghost prior=canvas@;
-        zero_all(&mut canvas[o..o+4*w as usize]);
+        work.core(1);
+        proof { assert(4*(w as nat)*(row as nat+1)==4*(w as nat)*(row as nat)+4*(w as nat)) by (nonlinear_arith); }
+        // zero_all charges `bytes` (= 4*w) core steps from its own loop body, so
+        // the per-row charge (1 outer + 4*w fill) is machine-tied to iterations.
+        zero_all(&mut canvas[o..o+bytes],work);
         proof {composite::clear_row_finished(before,prior,canvas@,cw as nat,r,row as nat);}
         row+=1;
     }
@@ -3105,14 +3279,20 @@ fn clear_rect(canvas: &mut [u8],cw: u32,x: u32,y: u32,w: u32,h: u32)
 
 /// Copy only rectangle bytes. The access lemma is checked at the actual
 /// source load: restore never reads Saved outside the matching rectangle.
-fn copy_rect(canvas: &mut [u8],source: &[u8],cw: u32,x: u32,y: u32,w: u32,h: u32)
+// Milestone 1: charge `h + 4*w*h` core steps — one per outer row iteration plus
+// one per inner byte copied (`4*w` per row). `charge == loop count` is the work
+// ensures; the charge lands in the caller's (parallel) `work`.
+fn copy_rect(canvas: &mut [u8],source: &[u8],cw: u32,x: u32,y: u32,w: u32,h: u32,work: &mut crate::work::Work)
     requires cw>=1,x as int+w as int<=cw,y as int+h as int<=u32::MAX,
         source.len()==old(canvas).len(),
         4*(y as int+h as int)*(cw as int)<=old(canvas).len()<=crate::alloc_guard::MAX_BYTES,
     ensures final(canvas)@==composite::copy_rect(old(canvas)@,source@,cw as nat,composite::rect(x,y,w,h)),
+        final(work).core_steps@==old(work).core_steps@+rect_cost(w as nat,h as nat),
+        final(work).seg_steps@==old(work).seg_steps@,
 {
     proof {crate::limits::caps_ok();}
     let ghost before=canvas@;
+    let ghost core0=work.core_steps@;
     let ghost r=composite::rect(x,y,w,h);
     let n=canvas.len();let mut row=0u32;
     proof {assert(canvas@=~=composite::copy_rows(before,source@,cw as nat,r,0));}
@@ -3121,17 +3301,22 @@ fn copy_rect(canvas: &mut [u8],source: &[u8],cw: u32,x: u32,y: u32,w: u32,h: u32
             cw>=1,x as int+w as int<=cw,y as int+h as int<=u32::MAX,
             4*(y as int+h as int)*(cw as int)<=n<=crate::alloc_guard::MAX_BYTES,
             before.len()==n,r==composite::rect(x,y,w,h),
+            work.core_steps@==core0+(row as nat)+4*(w as nat)*(row as nat),
+            work.seg_steps@==old(work).seg_steps@,
             canvas@==composite::copy_rows(before,source@,cw as nat,r,row as nat),
         decreases h-row,
     {
         proof {rectangle_row(cw as nat,x as nat,y as nat,w as nat,h as nat,row as nat,n as nat);}
         let o=4*((y+row) as usize*cw as usize+x as usize);
         let bytes=4*w as usize;
+        work.core(1);
+        let ghost core_at_row=work.core_steps@;
         let mut col=0usize;
         while col<bytes
             invariant col<=bytes,bytes==4*w,o==composite::row_base(cw as nat,r,row as nat),
                 row<h,row<=h,cw>=1,x as int+w as int<=cw,r==composite::rect(x,y,w,h),
                 canvas.len()==n,source.len()==n,before.len()==n,o+bytes<=n,
+                work.core_steps@==core_at_row+(col as nat),work.seg_steps@==old(work).seg_steps@,
                 forall|j: int| 0<=j<n ==> #[trigger] canvas[j]
                     == if composite::inside_rows(cw as nat,r,row as nat,j) || o<=j<o+col
                         {source@[j]}else{before[j]},
@@ -3141,9 +3326,11 @@ fn copy_rect(canvas: &mut [u8],source: &[u8],cw: u32,x: u32,y: u32,w: u32,h: u32
                 composite::rectangle_access(cw as nat,r,row as nat,col as nat);
                 assert(composite::inside(cw as nat,r,(o+col) as int));
             }
+            work.core(1);
             canvas[o+col]=source[o+col];
             col+=1;
         }
+        proof { assert(4*(w as nat)*(row as nat+1)==4*(w as nat)*(row as nat)+4*(w as nat)) by (nonlinear_arith); }
         proof {composite::copy_row_finished(before,source@,canvas@,cw as nat,r,row as nat);}
         row+=1;
     }
