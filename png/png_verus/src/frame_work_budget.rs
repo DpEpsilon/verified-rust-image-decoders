@@ -1153,11 +1153,14 @@ pub proof fn summed_work_bound_doc(
 //     stored total. `per_call_bound_seq(b, doc)` is the per-call BUDGET frame-
 //     function `k ↦ per_call_bound(b, doc.frames[k])`. Summing it discharges the
 //     capstone's per-call hypothesis by reflexivity. The tie to an actual run's
-//     recorded work is termwise and covers INDEXED frame calls only: step-2's public
-//     `try_next` postcondition (png.rs:2047,
-//     `last_call_core()+last_call_seg() ≤ pending_call_bound()`) is guarded by
-//     `frame_index().is_some()`, so a successful non-animated `Kind::Single` call is
-//     not covered here — its `A_0 = N` charge rides the constructor `N` term. No
+//     recorded work is termwise and covers INDEXED frame calls only: the public
+//     `try_next` postcondition `last_call_core()+last_call_seg() ≤
+//     pending_call_bound()` holds UNCONDITIONALLY (M4 removed the earlier
+//     `frame_index().is_some()` guard). For a non-animated `Kind::Single` call
+//     `frame_index()==None`, so `pending_call_bound()==0` and that bound exports the
+//     Single call's zero recorded work at the public boundary; its `A_0 = N` charge
+//     is carried by the constructor `N` term in the M4 non-animated summed clause
+//     (`summed_work_bound_single`, P=N), not as a per-call budget entry here. No
 //     ghost call trace is introduced, so no numeric total enters any wf_p predicate.
 
 /// Prefix sums over a nat sequence are monotone in the prefix length: every entry
@@ -1213,14 +1216,16 @@ pub proof fn area_prefix_le_total(doc: m::Doc, n: nat)
 /// (council Q-B).
 ///
 /// The tie from this budget to actual recorded work is termwise and holds only for
-/// INDEXED frame calls: `try_next`'s public postcondition (png.rs:2047)
-/// `last_call_core()+last_call_seg() ≤ pending_call_bound()` is guarded by
-/// `old(self).frame_index().is_some()`. A successful non-animated `Kind::Single`
-/// call has `index() == None` (frame_state.rs:106-107), so it is tied to no entry
-/// here, and the other public clauses (png.rs:2038-2040) give it no zero-charge
-/// guarantee either; its `A_0 = N` charge rides the still/constructor `nn = N` term,
-/// handled separately, not a per-call budget entry. So summing this sequence bounds
-/// the recorded work of the indexed animation calls, not a mechanized full run.
+/// INDEXED frame calls. `try_next`'s public postcondition
+/// `last_call_core()+last_call_seg() ≤ pending_call_bound()` now holds
+/// UNCONDITIONALLY (M4 removed the `old(self).frame_index().is_some()` guard). A
+/// successful non-animated `Kind::Single` call has `index() == None`
+/// (`FrameState::index`), so `pending_call_bound()==0` and the public bound gives it
+/// a zero-charge guarantee directly — it is still tied to no entry in THIS budget
+/// sequence; its `A_0 = N` charge rides the still/constructor `nn = N` term in the
+/// M4 non-animated summed clause, handled separately, not a per-call budget entry.
+/// So summing this sequence bounds the recorded work of the indexed animation calls,
+/// not a mechanized full run.
 /// Step-5 capstone: the T12 SUMMED BUDGET bound over a document prefix. Given the
 /// `frame_transport_model` ordering invariant `result(b, doc, root)`, a prefix
 /// length `n ≤ |doc.frames|`, and the constructor charge, it proves
@@ -1569,6 +1574,49 @@ pub proof fn summed_work_bound_constructor_failure(
     assert(c * (b.len() + r + nn) <= (crate::work::C_WORK as nat) * (b.len() + r + nn))
         by (nonlinear_arith)
         requires (crate::work::C_WORK as nat) == 2 * c;
+}
+
+/// Gap (b) (T12 M4): the NON-ANIMATED summed clause, `P = N`. A stream without
+/// `acTL` yields one default frame, frame 0, with `A_0 = N` (THEOREMS.md:28) whose
+/// data `MFr` inflated inside the CONSTRUCTOR (T10 precedence: the default IDAT is
+/// decoded before `try_next` runs), so `Δ_0 = 0` (THEOREMS.md:68) and the single
+/// `try_next` call's own recorded decode work is zero (`terminal_logged`, png.rs).
+/// Every later call is fused and costs 0. Hence the whole finite call sum is just
+/// the single call's charge, which THEOREMS.md:28 accounts to the frozen `P = A_0 =
+/// N` — the SECOND `N` term below, distinct from the constructor's own `N`.
+///
+/// This lemma composes the three pieces of the frozen summed form
+/// `steps(try_new) + Σ_n steps(call n) ≤ C_WORK·(|b|+R+N+P)+C_FIXED` for this domain:
+/// `try_new_steps` (the constructor charge `≤ C_CALL·(|b|+R+N)+C_FIXED`), the single
+/// call's recorded work `single_steps` (accounted to `P = N`, so `≤ nn`; the actual
+/// run supplies `0` via the public `try_next` bound, whose `pending_call_bound()` is
+/// `0` for the `frame_index()==None` Single call), and `fused_steps == 0`. At `P = N`
+/// the RHS is `C_WORK·(|b|+R+2N)+C_FIXED`, which the sum fits because
+/// `C_WORK = 2·C_CALL` and `(C_CALL+1)·nn ≤ 2·C_WORK·nn` (so the constructor's `C_CALL·nn`
+/// plus the `≤ nn` single-call charge stays under the `C_WORK·2N` envelope).
+pub proof fn summed_work_bound_single(
+    bl: nat, r: nat, nn: nat, try_new_steps: nat, single_steps: nat, fused_steps: nat,
+)
+    requires
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (bl + r + nn) + (crate::work::C_FIXED as nat),
+        single_steps <= nn,
+        fused_steps == 0,
+    ensures
+        try_new_steps + single_steps + fused_steps
+            <= (crate::work::C_WORK as nat) * (bl + r + 2 * nn) + (crate::work::C_FIXED as nat),
+{
+    let c = crate::work::C_CALL as nat;
+    let w = crate::work::C_WORK as nat;
+    assert(c == 1024) by (compute);
+    assert(w == 2 * c) by (compute);
+    // The constructor charge C_CALL·(bl+r+nn) splits termwise and each term, plus the
+    // ≤ nn single-call charge, is dominated by the C_WORK = 2·C_CALL envelope at 2·nn.
+    assert(c * (bl + r + nn) == c * bl + c * r + c * nn) by (nonlinear_arith);
+    assert(c * bl <= w * bl) by (nonlinear_arith) requires w == 2 * c;
+    assert(c * r <= w * r) by (nonlinear_arith) requires w == 2 * c;
+    assert(c * nn + nn <= w * (2 * nn)) by (nonlinear_arith) requires c == 1024, w == 2 * c;
+    assert(w * bl + w * r + w * (2 * nn) == w * (bl + r + 2 * nn)) by (nonlinear_arith);
 }
 
 /// Gap (c) (T12 M3): the constructor-charge arithmetic. The threaded `Work`

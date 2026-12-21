@@ -1330,6 +1330,37 @@ impl<'a> Frames<'a> {
             self.model_input(), doc, root, self.model_policy(),
             self.raw_len(), crate::frame_work_budget::canvas_area(doc), self.ctor_steps());
     }
+    /// Gap (b) (T12 M4) — the constructor-SUCCESS capstone for the NON-ANIMATED
+    /// domain (no `acTL`). A stream without `acTL` produces one default frame via a
+    /// single `Kind::Single` `try_next` call whose own recorded work is zero: the
+    /// default image was inflated in the constructor (T10 precedence), so `Δ_0 = 0`
+    /// (THEOREMS.md:68) and `terminal_logged` records `last_call_core = last_call_seg
+    /// = 0`; the public `try_next` bound exports that zero because
+    /// `pending_call_bound()` is `0` for the `frame_index()==None` Single call. Its
+    /// area `A_0 = N` (THEOREMS.md:28) is the frozen `P` for this domain, so the
+    /// summed form `steps(try_new) + Σ_n steps(call n) ≤ C_WORK·(|b|+R+N+P)+C_FIXED`
+    /// becomes `≤ C_WORK·(|b|+R+2N)+C_FIXED`. This discharges the budget lemma's free
+    /// constructor hypothesis FROM the proved receiver fact `ctor_charge` (at `r =
+    /// raw_len`, `nn = canvas_area`), composing it with the single call's `single_steps`
+    /// (accounted to `P = N`, so `≤ N`; the run supplies `0`) and the fused zeros.
+    pub proof fn constructor_success_capstone_single(&self, doc: crate::document_model::Doc, single_steps: nat, fused_steps: nat)
+        requires
+            self.ctor_charge(),
+            self.model_document() == doc,
+            doc.actl.is_none(),
+            single_steps <= crate::frame_work_budget::canvas_area(doc),
+            fused_steps == 0,
+        ensures
+            self.ctor_steps() + single_steps + fused_steps
+                <= (crate::work::C_WORK as nat)
+                    *(self.model_input().len() + self.raw_len()
+                        + 2*crate::frame_work_budget::canvas_area(doc))
+                + (crate::work::C_FIXED as nat),
+    {
+        crate::frame_work_budget::summed_work_bound_single(
+            self.model_input().len(), self.raw_len(), crate::frame_work_budget::canvas_area(doc),
+            self.ctor_steps(), single_steps, fused_steps);
+    }
     pub closed spec fn previous_control(&self) -> Option<((u32,u32,u32,u32),u8)> {self.state.previous()}
     /// Public view of the pending frame index (the frame a `try_next` call will
     /// produce), so the per-call work bound can be stated in `try_next`'s ensures
@@ -2319,12 +2350,18 @@ impl<'a> Frames<'a> {
             old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             // Phase E (T12): the machine-checked per-call numeric work bound at
-            // the public iterator boundary. A produced animation frame n costs
-            // at most C_CALL*(Delta_n + A_n) of counted work (Delta_n the
-            // fcTL-anchored input span, A_n = width*height); Ok(None)/OOM/done
-            // calls cost zero (clauses above). The public EXEC signature is
-            // unchanged: this is an added ensures over the erased observation.
-            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) && old(self).frame_index().is_some() ==>
+            // the public iterator boundary, stated UNCONDITIONALLY over the two
+            // work-bearing outcomes. A produced animation frame n costs at most
+            // C_CALL*(Delta_n + A_n) of counted work (Delta_n the fcTL-anchored
+            // input span, A_n = width*height); Ok(None)/OOM/done calls cost zero
+            // (clauses above). Gap (b) (M4): for a NON-ANIMATED Single call
+            // frame_index()==None, so pending_call_bound()==0 (its definition's
+            // None arm), and this bound states last_call_core+seg <= 0 — the
+            // correct zero charge for that reachable call, now EXPORTED (previously
+            // the bound was guarded by frame_index().is_some() and so vacuous on the
+            // Single Ok(Some) path). The public EXEC signature is unchanged: this is
+            // an added ensures over the erased observation.
+            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) ==>
                 final(self).last_call_core()+final(self).last_call_seg() <= old(self).pending_call_bound(),
     {
         self.next_logged()
@@ -3441,11 +3478,17 @@ impl<'a> Frames<'a> {
             old(self).is_done() ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
             // Phase E (T12) rung 7: the per-call numeric work bound reaches the
-            // iterator entry. For a produced animation frame (state.index() =
-            // Some(n)) on the decode or format-error path, the call's recorded
-            // work (last_call_core+seg) is at most C_CALL*(Delta_n + A_n). Done
-            // and fused calls carry the zero-work clauses above.
-            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) && old(self).frame_index().is_some() ==>
+            // iterator entry, UNCONDITIONALLY over the two work-bearing outcomes.
+            // For a produced animation frame (state.index() = Some(n)) on the
+            // decode or format-error path the call's recorded work
+            // (last_call_core+seg) is at most C_CALL*(Delta_n + A_n), via
+            // selected_logged. Gap (b) (M4): for the NON-ANIMATED Single Ok(Some)
+            // path state.index()==None, so pending_call_bound()==0 and the bound
+            // states counters<=0; terminal_logged proves last_call_core==last_call_seg==0
+            // on BOTH its branches, so the None-case bound discharges here and is
+            // carried out to public try_next. Done and fused calls carry the
+            // zero-work clauses above.
+            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) ==>
                 final(self).last_call_core()+final(self).last_call_seg() <= old(self).pending_call_bound(),
     {
         let ghost prior_receiver=*self;
