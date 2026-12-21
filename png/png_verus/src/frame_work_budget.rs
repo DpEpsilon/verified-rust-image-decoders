@@ -1571,4 +1571,59 @@ pub proof fn summed_work_bound_constructor_failure(
         requires (crate::work::C_WORK as nat) == 2 * c;
 }
 
+/// Gap (c) (T12 M3): the constructor-charge arithmetic. The threaded `Work`
+/// counter over the whole constructor prefix is bounded component-wise —
+/// `core ≤ 544·|b| + 109·R + 12·N + 4743` (walk+R4 `32|b|+512`, Raw/Output
+/// `7+R+8N`, default decode `512|Z|+108R+4096+128` with `|Z| ≤ |b|`, canvas
+/// clear `4N`) and `seg ≤ |b| + 1` (the decode's `seg_count + 1`, with
+/// `12·seg_count ≤ |b|`). Each coefficient sits below `C_CALL = 1024` and the
+/// constant below `C_FIXED = 65536`, so the sum fits `C_CALL·(|b|+R+N)+C_FIXED`
+/// (THEOREMS.md:123). This is the discharge of the free `try_new_steps`
+/// hypothesis of the summed lemmas: the public constructor exports
+/// `ctor_steps() = core + seg` as a receiver fact (`Frames::ctor_charge`) at
+/// `r = raw_len`, `nn = canvas_area`.
+pub proof fn constructor_charge_arith(bl: nat, r: nat, nn: nat, core: nat, seg: nat)
+    requires
+        core <= 544*bl + 109*r + 12*nn + 4743,
+        seg <= bl + 1,
+    ensures
+        core + seg <= (crate::work::C_CALL as nat) * (bl + r + nn) + (crate::work::C_FIXED as nat),
+{
+    let c = crate::work::C_CALL as nat;
+    assert(c == 1024) by (compute);
+    assert((crate::work::C_FIXED as nat) == 65536) by (compute);
+    // core + seg ≤ 545·bl + 109·r + 12·nn + 4744, each term dominated by c·(·).
+    assert(545*bl <= c*bl) by (nonlinear_arith) requires c==1024;
+    assert(109*r <= c*r) by (nonlinear_arith) requires c==1024;
+    assert(12*nn <= c*nn) by (nonlinear_arith) requires c==1024;
+    assert(c*bl + c*r + c*nn == c*(bl+r+nn)) by (nonlinear_arith);
+}
+
+/// Gap (c) (T12 M3) — the constructor-FAILURE capstone. When the constructor
+/// returns `Err` (walk/format failure, a Raw/Output reservation OOM, or the
+/// default image's data failing), it has still done real work: the walk (and
+/// its R4 re-walk), plus — on an allocation/data error after a successful
+/// walk — the Raw/Output fills and the default decode. No animation frame is
+/// inflated (`P = 0`, T10 precedence), so the whole public cost is the
+/// constructor charge, which fits the summed form at `P = 0`.
+///
+/// Unlike `summed_work_bound_constructor_failure` (the generic building block
+/// that REQUIRES the constructor charge), this capstone takes the ACTUAL
+/// threaded counter's component bounds — `core ≤ 544·|b| + 109·r + 12·nn +
+/// 4743` and `seg ≤ |b| + 1` (for a walk-only failure `r = nn = 0`; for an
+/// allocation/data error, `r`/`nn` are the walked shape) — and DISCHARGES the
+/// charge internally via `constructor_charge_arith`. So the free `try_new_steps
+/// ≤ C_CALL·(|b|+r+nn)+C_FIXED` hypothesis is GONE: the EXEC error-return sites
+/// supply the mechanical counter bounds, which the actual counter satisfies.
+pub proof fn constructor_failure_capstone(b: Seq<u8>, r: nat, nn: nat, core: nat, seg: nat)
+    requires
+        core <= 544*b.len() + 109*r + 12*nn + 4743,
+        seg <= b.len() + 1,
+    ensures
+        core + seg <= (crate::work::C_WORK as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+{
+    constructor_charge_arith(b.len() as nat, r, nn, core, seg);
+    summed_work_bound_constructor_failure(b, r, nn, core + seg);
+}
+
 } // verus!

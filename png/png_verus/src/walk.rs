@@ -284,15 +284,44 @@ pub(crate) fn frames(b: &[u8], pol: &Policy, ev: &mut Events, cap: &mut usize, c
             && crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat)
             && crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*final(cap0) as nat),Err(_)=>true},
 {
-    match walk(b,pol,Entry::Frames,false,ev,cap,cap0) {
-        Ok(doc)=>Ok(doc),Err(WalkFail::Format(e))=>Err(e),Err(WalkFail::Fallback)=> {
+    let mut work=crate::work::Work::new();
+    frames_work(b,pol,ev,&mut work,cap,cap0)
+}
+
+/// The counting constructor walk: identical to `frames` but threads a `Work`
+/// counter through both passes. The first pass costs `≤ 16|b|+256` core steps
+/// (`walk_work`); on an `apng_errors = Static` Fallback the R4 re-walk runs a
+/// SECOND pass of the same per-pass bound. The exported constructor bound uses
+/// the policy-UNIFORM upper bound `32|b|+512` across runs (the number of passes
+/// is a per-policy decision, not a quantity the budget equates between runs).
+pub(crate) fn frames_work(b: &[u8], pol: &Policy, ev: &mut Events, work: &mut crate::work::Work, cap: &mut usize, cap0: &mut usize) -> (r: Result<Doc,Error>)
+    requires old(ev).view()==crate::document_model::no_events(),
+    ensures crate::work::core_bound(*old(work),*final(work),(32*b.len()+512) as nat),
+        pol.walk_view()==crate::document_model::strict() ==> final(ev).view()==crate::document_model::no_events(),
+        data_outcome(r,*final(ev))==crate::model::MWF_p(b@,pol.walk_view()),
+        crate::model::MWF_p(b@,pol.walk_view()) != crate::document_model::Outcome::OutsideDomain,
+        match r {Ok(doc)=>doc.wf(b@) && crate::transport_model::idat_result(b@,doc.view())
+            && b.len()<=crate::limits::MAX_INPUT && doc.source_partition()
+            && doc.info.frame_count==doc.frame_ranges@.len()
+            && (doc.actl.is_some() ==> crate::frame_transport_model::result(b@,doc.view(),crate::frame_transport_model::header_end(b@)))
+            && (final(ev).r4 ==> crate::frame_transport_model::default_only(doc.view()))
+            && crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,*final(cap) as nat)
+            && crate::frame_capture::first_seeds(b@,doc.frame_ranges@,*final(cap0) as nat),Err(_)=>true},
+{
+    let ghost w0=*work;
+    match walk_work(b,pol,Entry::Frames,false,ev,work,cap,cap0) {
+        Ok(doc)=>{proof {assert(crate::work::core_bound(w0,*work,(32*b.len()+512) as nat));}Ok(doc)},
+        Err(WalkFail::Format(e))=>{proof {assert(crate::work::core_bound(w0,*work,(32*b.len()+512) as nat));}Err(e)},
+        Err(WalkFail::Fallback)=> {
             ev.r4=true;
-            match walk(b,pol,Entry::Frames,true,ev,cap,cap0) {
+            let ghost w1=*work;
+            match walk_work(b,pol,Entry::Frames,true,ev,work,cap,cap0) {
                 // The R4 re-walk disables APNG, so its document carries no frames;
                 // the terminal sentinel seeds both frame 0's cursor and successor
                 // (the Single/default state).
-                Ok(doc)=>{*cap=b.len();*cap0=b.len();proof {assert(crate::model::frame(b@,b@.len()).is_err());}Ok(doc)},Err(WalkFail::Format(e))=>Err(e),
-                Err(WalkFail::Fallback)=>Err(Error::MissingAnimationControl),
+                Ok(doc)=>{*cap=b.len();*cap0=b.len();proof {assert(crate::model::frame(b@,b@.len()).is_err());assert(crate::work::core_bound(w0,*work,(32*b.len()+512) as nat));}Ok(doc)},
+                Err(WalkFail::Format(e))=>{proof {assert(crate::work::core_bound(w0,*work,(32*b.len()+512) as nat));}Err(e)},
+                Err(WalkFail::Fallback)=>{proof {assert(crate::work::core_bound(w0,*work,(32*b.len()+512) as nat));}Err(Error::MissingAnimationControl)},
             }
         },
     }

@@ -522,6 +522,21 @@ spec fn prepared_image_view(r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>) -> Result
     match r {Ok((doc,_,_))=>Ok(doc.view()),Err(e)=>Err(e)}
 }
 
+/// Gap (c) (T12 M3): the constructor prefix's `(R, N)` shape, as a pure spec of
+/// `(b, pol)`. On a successful walk `MWF_p(b) = Done(doc)` it is `(raw(doc),
+/// w·h)`; on a walk/format failure it is `(0, 0)` (no document, so the failure
+/// charge collapses to the walk's `≤ 32|b|+512`). This lets `prepare_image_work`
+/// export an UNCONDITIONAL frames work bound (holding on the walk-failure early
+/// return too), so `with_trace` can bound the counter on every error return.
+pub(crate) open spec fn frames_shape(b: Seq<u8>, pol: Policy) -> (nat,nat) {
+    match crate::document_model::MWF_p(b, pol.walk_view()) {
+        crate::document_model::Outcome::Done(doc,_)=>
+            (crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr),doc.ihdr.width as nat,doc.ihdr.height as nat),
+                (doc.ihdr.width as nat)*(doc.ihdr.height as nat)),
+        _=>(0,0),
+    }
+}
+
 /// The actual still/constructor prefix: walk fully before either reservation.
 fn prepare_image(b: &[u8], pol: &Policy, frames: bool, wide: bool,
     ev: &mut Events, trace: &mut Trace, cap: &mut usize, cap0: &mut usize) -> (r: Result<(Doc,Vec<u8>,Vec<u8>),TryError>)
@@ -562,6 +577,22 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
         !frames ==> match r {Ok((doc,raw,_))=>crate::work::core_bound(*old(work),*final(work),
             (16*b.len()+263+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)
                 +8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) as nat),_=>true},
+        // Gap (c) (T12 M3): the frames path routes still+constructor through ONE
+        // `Work` via `callers::frames_work`, which charges the walk and its R4
+        // re-walk at the policy-uniform `32|b|+512`, then `reserve_image_work`
+        // adds `7 + raw(doc) + out_bytes` with `out_bytes <= 8·(w·h)`. Stated
+        // against the ACTUAL returned document (policy-independent), like the
+        // still form above.
+        frames ==> match r {Ok((doc,raw,_))=>crate::work::core_bound(*old(work),*final(work),
+            (32*b.len()+519+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)
+                +8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) as nat),_=>true},
+        // Gap (c) (T12 M3): the UNCONDITIONAL frames bound — holds on the
+        // walk-failure early return (`frames_shape = (0,0)`, work `≤ 32|b|+512`)
+        // and on reservation/data error returns (`frames_shape = (raw(doc),w·h)`
+        // of the walked document). Lets `with_trace` bound the counter at every
+        // error return and discharge `constructor_failure_capstone`.
+        frames ==> crate::work::core_bound(*old(work),*final(work),
+            (32*b.len()+519+frames_shape(b@,*pol).0+8*frames_shape(b@,*pol).1) as nat),
         *pol==STRICT ==> final(ev).view()==crate::document_model::no_events(),
         frames && *pol==STRICT ==> crate::frame_equivalence::request_bounds(b@),
         !frames ==> crate::policy_still_equivalence::header_facts(b@,*pol,wide),
@@ -578,7 +609,7 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
 {
     hide(Doc::wf);hide(crate::transport_model::idat_result);hide(crate::layout_model::raw);
     hide(crate::document_model::MWF_p);hide(crate::document_model::MW_p);
-    let result=if frames {crate::callers::frames(b,pol,ev,cap,cap0)}else{crate::callers::still_work(b,pol,ev, work)};
+    let result=if frames {crate::callers::frames_work(b,pol,ev,work,cap,cap0)}else{crate::callers::still_work(b,pol,ev, work)};
     // Milestone 1: on the still path, `still_work` charged `work` by at most
     // 16*|b|+256 (unguarded, policy-independent). Snapshot here to chain with
     // the reserve charge into the doc-form bound without STRICT.
@@ -614,6 +645,18 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
             assert(crate::frame_equivalence::request_bounds(b@));
         }
     }
+    // Gap (c): the walk-failure early return. `frames_work` left `work` at `w_mid`
+    // (`≤ 32|b|+512`) and the walk error makes `MWF_p` an `Error`, so
+    // `frames_shape = (0,0)` and the UNCONDITIONAL frames bound holds here.
+    proof {
+        if frames {
+            // work == w_mid ≤ 32|b|+512 (frames_work). frames_shape components are
+            // `nat` (≥ 0), so 32|b|+512 ≤ 32|b|+519+fs.0+8·fs.1 — the unconditional
+            // bound widens from the walk charge alone, no MWF_p reduction needed.
+            assert(crate::work::core_bound(*old(work),*work,(32*b.len()+512) as nat));
+            assert(32*b.len()+512 <= 32*b.len()+519+frames_shape(b@,*pol).0+8*frames_shape(b@,*pol).1);
+        }
+    }
     let doc=match result {Err(e)=>return Err(e),Ok(doc)=>doc};
     proof {if frames {crate::frame_state::source_palette(b@,doc);}}
     proof {
@@ -643,6 +686,25 @@ fn prepare_image_work(b: &[u8], pol: &Policy, frames: bool, wide: bool,
             assert(crate::work::core_bound(*old(work),*work,
                 (16*b.len()+263+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)
                     +8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) as nat));
+        }
+        // Gap (c): the parallel chain for the frames path. frames_work charged
+        // entry -> w_mid by <= 32|b|+512 (two policy-uniform passes), then
+        // reserve_image_work charged w_mid -> final by <= 7 + raw(doc) + out_bytes.
+        if frames {
+            assert(out_bytes<=8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) by (nonlinear_arith)
+                requires out_bytes==(if wide {8int}else{4int})*(doc.ihdr.w as int)*(doc.ihdr.h as int);
+            assert(crate::work::core_bound(*old(work),w_mid,(32*b.len()+512) as nat));
+            assert(crate::work::core_bound(w_mid,*work,
+                (7+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)+out_bytes) as nat));
+            assert(crate::work::core_bound(*old(work),*work,
+                (32*b.len()+519+crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat)
+                    +8*((doc.ihdr.w as nat)*(doc.ihdr.h as nat))) as nat));
+            // Gap (c): the walk succeeded, so `MWF_p = Done(doc.view())` and
+            // `frames_shape = (raw(doc), w·h)` — tying the unconditional bound to
+            // the just-proved doc-form (holds on the reservation-error return too,
+            // since reserve_image_work's core_bound is unconditional).
+            assert(frames_shape(b@,*pol).0==crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat));
+            assert(frames_shape(b@,*pol).1==(doc.ihdr.w as nat)*(doc.ihdr.h as nat));
         }
     }
     match rr {
@@ -1188,6 +1250,14 @@ pub struct Frames<'a> {
     /// predicate (a numeric charge inside wf_p is an owner STOP trigger).
     last_call_core: Ghost<nat>,
     last_call_seg: Ghost<nat>,
+    /// Gap (c) (T12 M3): the numeric core/segment step delta the CONSTRUCTOR
+    /// accumulated (the counting walk with its R4 fallback, the Raw/Output zero
+    /// fills, the default-image decode, and the conditional canvas clear). Set
+    /// once at `from_decoded`; `try_next` never touches it. Like `last_call_*`
+    /// these sit OUTSIDE every wf_p predicate (`FrameState::wf`,
+    /// `iterator_wf`/`strict_iterator_wf` do not reference them).
+    ctor_core: Ghost<nat>,
+    ctor_seg: Ghost<nat>,
     log: Tracked<AllocLog>,
     base: Events,
     state: FrameState,
@@ -1214,6 +1284,52 @@ impl<'a> Frames<'a> {
     pub closed spec fn last_work(&self) -> crate::frame_activity::Work {self.last_work@}
     pub closed spec fn last_call_core(&self) -> nat {self.last_call_core@}
     pub closed spec fn last_call_seg(&self) -> nat {self.last_call_seg@}
+    pub closed spec fn ctor_core(&self) -> nat {self.ctor_core@}
+    pub closed spec fn ctor_seg(&self) -> nat {self.ctor_seg@}
+    /// The constructor's total counted work (core + segment steps). Gap (c).
+    pub open spec fn ctor_steps(&self) -> nat {self.ctor_core()+self.ctor_seg()}
+    /// The exported constructor charge (T12 gap (c), THEOREMS.md:123):
+    /// `steps(try_new) ≤ C_CALL·(|b| + R + N) + C_FIXED`, with `R` the Raw
+    /// reservation (`raw_len`) and `N = canvas_area` the default image's pixel
+    /// area. Stated against the ACTUAL returned receiver (policy-independent),
+    /// so it discharges the summed lemmas' free `try_new_steps` hypothesis at
+    /// `r = raw_len`, `nn = canvas_area`.
+    pub open spec fn ctor_charge(&self) -> bool {
+        self.ctor_steps()
+            <= (crate::work::C_CALL as nat)*(self.model_input().len()+self.raw_len()
+                +crate::frame_work_budget::canvas_area(self.model_document()))
+                +(crate::work::C_FIXED as nat)
+    }
+    /// Gap (c) (T12 M3) — the constructor-SUCCESS capstone (animated domain).
+    /// Discharges the free `try_new_steps` hypothesis of `summed_work_bound_frames_p`
+    /// FROM the proved receiver fact `ctor_charge`: it invokes the generic summed
+    /// lemma with this receiver's ACTUAL `ctor_steps()`, `raw_len()` and
+    /// `canvas_area(model_document())`, so the summed success bound no longer
+    /// carries a free numeric constructor charge — it is tied to what the
+    /// constructor counted. Exposed for the gap-(a) trace capstone (M5).
+    pub proof fn constructor_success_capstone(&self, doc: crate::document_model::Doc, root: nat)
+        requires
+            self.ctor_charge(),
+            self.model_document() == doc,
+            doc.actl.is_some(),
+            crate::frame_transport_model::result(self.model_input(), doc, root),
+            iterdata::from_walk(self.model_input(), doc, self.model_policy()),
+            iterdata::default_success(self.model_input(), doc, self.model_policy()),
+        ensures
+            self.ctor_steps()
+                + crate::frame_work_budget::seq_sum(
+                    crate::frame_work_budget::per_call_bound_seq(self.model_input(), doc, self.model_policy()),
+                    crate::frame_work_budget::reached_count(self.model_input(), doc, self.model_policy()))
+              <= (crate::work::C_WORK as nat)
+                    *(self.model_input().len() + self.raw_len()
+                        + crate::frame_work_budget::canvas_area(doc)
+                        + crate::frame_work_budget::frozen_p(self.model_input(), doc, self.model_policy()))
+                + (crate::work::C_FIXED as nat),
+    {
+        crate::frame_work_budget::summed_work_bound_frames_p(
+            self.model_input(), doc, root, self.model_policy(),
+            self.raw_len(), crate::frame_work_budget::canvas_area(doc), self.ctor_steps());
+    }
     pub closed spec fn previous_control(&self) -> Option<((u32,u32,u32,u32),u8)> {self.state.previous()}
     /// Public view of the pending frame index (the frame a `try_next` call will
     /// produce), so the per-call work bound can be stated in `try_next`'s ensures
@@ -1500,13 +1616,14 @@ impl<'a> Frames<'a> {
     }
 
     fn from_decoded(b: &'a [u8], pol: Policy, mut doc: Doc,
-        raw: Vec<u8>, canvas: Vec<u8>, base: Events, succ: usize, first: usize) -> (r: Self)
+        raw: Vec<u8>, canvas: Vec<u8>, base: Events, succ: usize, first: usize,
+        ctor_core: Ghost<nat>, ctor_seg: Ghost<nat>) -> (r: Self)
         requires pol==STRICT ==> base.view()==crate::document_model::no_events(),
             crate::frame_state::source_document(b@,doc),
             crate::layout_model::image_buffers(doc.ihdr.view(),false,raw@,canvas@),
             doc.actl.is_some() ==> crate::frame_capture::successor_seeds(b@,doc.frame_ranges@,succ as nat),
             doc.actl.is_some() ==> crate::frame_capture::first_seeds(b@,doc.frame_ranges@,first as nat),
-        ensures r.strict_events_wf(),
+        ensures r.ctor_core()==ctor_core@,r.ctor_seg()==ctor_seg@,r.strict_events_wf(),
             r.source_wf(),r.buffers_wf(),r.history@==iterdata::initial(),r.native_history(iterdata::initial()),r.log_view()==Seq::<(AllocSite,nat,bool)>::empty(),r.b==b,r.pol==pol,r.base==base,r.saved.is_none(),
             r.raw@==raw@,r.canvas@==canvas@,r.pixel_history@==canvas_model::empty(canvas@),
             paint::initial_canvas(b@,doc.view(),pol,canvas@) ==> r.initial_pixels() && r.initial_wf() && r.pixel_wf(),
@@ -1526,7 +1643,7 @@ impl<'a> Frames<'a> {
             let tracked log=crate::alloc_guard::new_log();
             let r=Self {b,pol,doc,raw,canvas,saved:None,snapshot:Ghost(None),history:Ghost(iterdata::initial()),
                 pixel_history:Ghost(canvas_model::empty(original_pixels)),last_work:Ghost(crate::frame_activity::zero()),
-                last_call_core:Ghost(0nat),last_call_seg:Ghost(0nat),log:Tracked(log),base,state};
+                last_call_core:Ghost(0nat),last_call_seg:Ghost(0nat),ctor_core,ctor_seg,log:Tracked(log),base,state};
             proof {
                 if paint::initial_canvas(b@,original_doc,pol,original_pixels) {
                     canvas_model::initial(b@,r.doc.view(),pol,original_pixels);
@@ -1809,7 +1926,7 @@ pub(crate) fn receiver_source_witness(b: &[u8], pol: &Policy, raw: Vec<u8>, canv
         let raw_len=raw_size(&doc.ihdr,doc.ihdr.w,doc.ihdr.h);
         let out_len=crate::image::output_size(&doc.ihdr,false);
         if raw.len() as u64!=raw_len || canvas.len()!=out_len {return;}
-        let mut receiver=Frames::from_decoded(b,*pol,doc,raw,canvas,events,cap,cap0);
+        let mut receiver=Frames::from_decoded(b,*pol,doc,raw,canvas,events,cap,cap0,Ghost(0nat),Ghost(0nat));
         let info=receiver.info();
         proof {assert(info.view()==crate::document_model::constructor_info(before));}
         let step=receiver.begin_source();
@@ -1862,7 +1979,7 @@ impl<'a> Frames<'a> {
             match r {Ok(receiver)=>receiver.strict_iterator_wf(),_=>true},
             crate::frame_equivalence::request_bounds(b@),
             crate::frame_equivalence::constructor_eq(b@,r),crate::still_equivalence::oom_member(crate::frame_equivalence::requests(b@),r),match r {Ok(receiver)=>receiver.strict_wf(),_=>true},
-            iterdata::constructor_eq(b@,STRICT,r),match r {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==STRICT
+            iterdata::constructor_eq(b@,STRICT,r),match r {Ok(receiver)=>receiver.ctor_charge(),_=>true},match r {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==STRICT
             && receiver.info_value().ranges_within(b.len() as nat)
             && crate::allocation_model::returned_frame_info(b@,crate::document_model::strict(),receiver.info_value().model_value()),_=>true},
             forall|e: Error,ev: crate::document_model::Events| crate::document_model::MWF_p(b@,crate::document_model::strict())
@@ -1881,7 +1998,7 @@ impl<'a> Frames<'a> {
     /// `Frames::try_new(b, p)` (council M1BQ-Q5b).
     pub fn try_new_with_policy(b: &'a [u8],p: Profile) -> (r: Result<Frames<'a>,TryError>)
         ensures match r {Ok(receiver)=>receiver.strict_events_wf(),_=>true},
-            iterdata::constructor_eq(b@,raster::profile(p),r),match r {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==raster::profile(p)
+            iterdata::constructor_eq(b@,raster::profile(p),r),match r {Ok(receiver)=>receiver.ctor_charge(),_=>true},match r {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==raster::profile(p)
             && receiver.info_value().ranges_within(b.len() as nat)
             && crate::allocation_model::returned_frame_info(b@,p.walk_model(),receiver.info_value().model_value()),_=>true},
             forall|e: Error,ev: crate::document_model::Events| crate::document_model::MWF_p(b@,p.walk_model())
@@ -1906,6 +2023,7 @@ impl<'a> Frames<'a> {
             match r.0 {Ok(receiver)=>receiver.strict_iterator_wf(),_=>true},
             crate::frame_equivalence::G_new(b@,r.0,constructor_log(&r)),crate::frame_equivalence::Prog_new(b@,r.0,constructor_log(&r)),match r.0 {Ok(receiver)=>receiver.strict_wf(),_=>true},
             iterdata::constructor_eq(b@,STRICT,r.0),crate::allocation_model::image_call(b@,crate::document_model::strict(),true,false,r.0,constructor_log(&r)),
+            match r.0 {Ok(receiver)=>receiver.ctor_charge(),_=>true},
             match r.0 {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==STRICT && r.1@.is_none(),Err(_)=>r.1@.is_some()},
     {
         proof {crate::walk_policy::profiles_project_exactly();}
@@ -1918,6 +2036,7 @@ impl<'a> Frames<'a> {
         -> (r: (Result<Frames<'a>,TryError>,Tracked<Option<AllocLog>>))
         ensures match r.0 {Ok(receiver)=>receiver.strict_events_wf(),_=>true},
             iterdata::constructor_eq(b@,raster::profile(p),r.0),crate::allocation_model::image_call(b@,p.walk_model(),true,false,r.0,constructor_log(&r)),
+            match r.0 {Ok(receiver)=>receiver.ctor_charge(),_=>true},
             match r.0 {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels()
                 && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==raster::profile(p) && r.1@.is_none(),Err(_)=>r.1@.is_some()},
     {Self::with_logged(b,p.checked_policy())}
@@ -1928,6 +2047,7 @@ impl<'a> Frames<'a> {
             pol==STRICT ==> match r.0 {Ok(receiver)=>receiver.strict_iterator_wf(),_=>true},
             pol==STRICT ==> crate::frame_equivalence::G_new(b@,r.0,constructor_log(&r)) && crate::frame_equivalence::Prog_new(b@,r.0,constructor_log(&r)) && match r.0 {Ok(receiver)=>receiver.strict_wf(),_=>true},
             iterdata::constructor_eq(b@,pol,r.0),crate::allocation_model::image_call(b@,pol.walk_view(),true,false,r.0,constructor_log(&r)),
+            match r.0 {Ok(receiver)=>receiver.ctor_charge(),_=>true},
             match r.0 {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==pol
                 && receiver.doc.info.ranges_wf(b.len() as nat)
                 && crate::allocation_model::returned_frame_info(b@,pol.walk_view(),receiver.info_value().view()) && r.1@.is_none(),Err(_)=>r.1@.is_some()},
@@ -1969,7 +2089,7 @@ impl<'a> Frames<'a> {
             pol==STRICT ==> match r {Ok(receiver)=>receiver.strict_iterator_wf(),_=>true},
             pol==STRICT ==> crate::frame_equivalence::request_bounds(b@),
             pol==STRICT ==> crate::frame_equivalence::constructor_eq(b@,r) && crate::still_equivalence::oom_member(crate::frame_equivalence::requests(b@),r) && match r {Ok(receiver)=>receiver.strict_wf(),_=>true},
-            iterdata::constructor_eq(b@,pol,r),match r {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==pol
+            iterdata::constructor_eq(b@,pol,r),match r {Ok(receiver)=>receiver.ctor_charge(),_=>true},match r {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf() && receiver.allocation_wf() && receiver.default_data_ok() && receiver.iterator_wf() && receiver.history_view()==iterdata::initial() && receiver.model_input()==b@ && receiver.model_policy()==pol
             && receiver.doc.info.ranges_wf(b.len() as nat)
             && crate::allocation_model::returned_frame_info(b@,pol.walk_view(),receiver.info_value().view()),_=>true},
             forall|e: Error,ev: crate::document_model::Events| crate::document_model::MWF_p(b@,pol.walk_view())
@@ -1991,6 +2111,10 @@ impl<'a> Frames<'a> {
         ensures match r {Ok(receiver)=>receiver.strict_events_wf(),_=>true},
             pol==STRICT ==> crate::frame_equivalence::request_bounds(b@),
             iterdata::constructor_eq(b@,pol,r),final(trace).wf(),crate::allocation_model::image_call(b@,pol.walk_view(),true,false,r,final(trace).log_view()),
+            // Gap (c) (T12 M3): the proved constructor charge over the ACTUAL
+            // threaded `Work` (walk + R4 fallback + Raw/Output fills + default
+            // decode + conditional canvas clear).
+            match r {Ok(receiver)=>receiver.ctor_charge(),_=>true},
             match r {Ok(receiver)=>receiver.source_wf() && receiver.buffers_wf() && receiver.initial_pixels() && receiver.initial_wf() && receiver.pixel_wf()
                 && receiver.doc.info.ranges_wf(b.len() as nat)
                 && crate::allocation_model::returned_frame_info(b@,pol.walk_view(),receiver.info_value().view())
@@ -2003,28 +2127,82 @@ impl<'a> Frames<'a> {
         let mut ev=Events {r1:false,r3:false,r4:false};
         let mut cap=b.len();
         let mut cap0=b.len();
-        let prepared=prepare_image(b,&pol,true,false,&mut ev,trace,&mut cap,&mut cap0);
+        let mut work=crate::work::Work::new();
+        let prepared=prepare_image_work(b,&pol,true,false,&mut ev,trace,&mut work,&mut cap,&mut cap0);
         proof {crate::allocation_model::prepared_exit::<Frames<'a>>(b@,pol.walk_view(),true,false,prepared_image_view(prepared),ev.view(),trace.log_view());}
         proof {crate::allocation_model::prepared_inflate_error::<Frames<'a>>(b@,pol,true,false,prepared_image_view(prepared),ev.view(),trace.log_view());}
         proof {iterdata::prepared_constructor::<Frames<'a>>(b@,pol,prepared_image_view(prepared),ev.view(),trace.log_view());}
-        let (doc,mut raw,mut canvas)=match prepared {Ok(v)=>v,Err(e)=>return Err(e)};
+        let (doc,mut raw,mut canvas)=match prepared {Ok(v)=>v,Err(e)=>{
+            // Gap (c) Finding 1: bound and discharge the constructor-FAILURE work
+            // on the prepare-error return (walk/format failure or Raw/Output OOM).
+            // prepare_image_work's UNCONDITIONAL frames bound gives work.core ≤
+            // 32|b|+519+fs.0+8·fs.1 (fs = frames_shape = walked shape, or (0,0) on
+            // a walk failure), work.seg == 0. No animation frame inflated (P=0).
+            proof {
+                let ghost fs=frames_shape(b@,pol);
+                assert(work.core_steps@ <= 32*b.len()+519+fs.0+8*fs.1);
+                assert(work.seg_steps@ == 0);
+                assert(work.core_steps@ <= 544*b.len()+109*fs.0+12*fs.1+4743);
+                assert(work.seg_steps@ <= b.len()+1);
+                crate::frame_work_budget::constructor_failure_capstone(b@,fs.0,fs.1,work.core_steps@,work.seg_steps@);
+            }
+            return Err(e);
+        }};
+        let ghost r_layout=crate::layout_model::raw(doc.ihdr.interlace,crate::layout_model::bits(doc.ihdr.view()),doc.ihdr.w as nat,doc.ihdr.h as nat);
+        let ghost n_area=(doc.ihdr.w as nat)*(doc.ihdr.h as nat);
+        // Gap (c): on the frames Ok path `prepare_image_work` charged `work` by at
+        // most `32|b|+519 + R + 8N` core steps (walk+R4 fallback then Raw/Output
+        // reserve), with `seg` untouched (it starts at 0 from `Work::new`).
+        proof {
+            assert(work.core_steps@ <= 32*b.len()+519+r_layout+8*n_area);
+            assert(work.seg_steps@ == 0);
+        }
+        let ghost c_prep=work.core_steps@;
         proof {iterdata::from_walk_rule(b@,iterdata::constructor_doc(doc.view()),pol);}
         proof {crate::limits::caps_ok();crate::icc_model::short_log(trace.log_view());}
         let ghost before=doc.view();
         let ghost output_len=canvas.len();
+        // Gap (c): fix `output_len == 4N` here, where `image_buffers` is fresh
+        // (the decode below rewrites canvas content but preserves its length).
+        proof {
+            assert(canvas@.len() == crate::layout_model::output_count(doc.ihdr.view(),false));
+            assert(crate::layout_model::output_count(doc.ihdr.view(),false) == 4*(doc.ihdr.w as nat)*(doc.ihdr.h as nat));
+            assert(4*(doc.ihdr.w as nat)*(doc.ihdr.h as nat) == 4*n_area) by (nonlinear_arith)
+                requires n_area == (doc.ihdr.w as nat)*(doc.ihdr.h as nat);
+            assert(output_len == 4*n_area);
+        }
         let ghost default_z;
+        let ghost z_len;
+        let ghost seg_n;
         {
             let mut src=IdatReader::for_doc(b,&doc);
-            proof {default_z=src.concat();}
+            proof {default_z=src.concat();z_len=src.concat().len();seg_n=src.seg_count();
+                assert(src.concat().len()<=b.len());assert(12*src.seg_count()<=b.len());}
             let mut sink=Sink::image(&mut canvas,doc.ihdr.w,doc.ihdr.h,false);
             let ghost before_pixels=sink.pixels();
-            let decoded=decode_image(&doc,b,&mut src,&mut raw,doc.ihdr.w,doc.ihdr.h,&pol,&mut ev,&mut sink);
+            let decoded=crate::image::decode_image_work(&doc,b,&mut src,&mut raw,doc.ihdr.w,doc.ihdr.h,&pol,&mut ev,&mut sink,&mut work);
             proof {assert(raster::document_data(b@,doc.view(),pol)==Some(decoded));}
             let ghost after_pixels=sink.pixels();
             sink.finish();
             proof {assert(canvas@==after_pixels);}
             match decoded {Err(e)=>{
                 proof {iterdata::constructor_data_error::<Frames<'a>>(b@,doc.view(),pol,e);}
+                // Gap (c) Finding 1: bound and discharge the constructor-FAILURE
+                // work on the default-image-data error return. The walk + Raw/Output
+                // fills ran (prepare, Ok) AND the default decode ran (image_bound);
+                // the canvas clear has NOT. No animation frame inflated (P=0).
+                proof {
+                    assert(inflate_verus::limits::C_IN == 512 && inflate_verus::limits::C_OUT == 8
+                        && inflate_verus::limits::C_INFL_FIXED == 4096 && inflate_verus::limits::C_SEG == 1) by (compute);
+                    assert(work.core_steps@ <= c_prep + 512*z_len + 108*r_layout + 4096 + 128);
+                    assert(work.seg_steps@ <= seg_n + 1);
+                    assert(z_len <= b.len());
+                    assert(seg_n <= b.len()) by (nonlinear_arith) requires 12*seg_n<=b.len();
+                    assert(c_prep <= 32*b.len()+519+r_layout+8*n_area);
+                    assert(work.core_steps@ <= 544*b.len()+109*r_layout+12*n_area+4743);
+                    assert(work.seg_steps@ <= b.len()+1);
+                    crate::frame_work_budget::constructor_failure_capstone(b@,r_layout,n_area,work.core_steps@,work.seg_steps@);
+                }
                 return Err(TryError::Format(e));
             },Ok(())=>{}}
             proof {
@@ -2038,18 +2216,49 @@ impl<'a> Frames<'a> {
                     pol.palette_index==crate::policy::PaletteIndex::Black);
             }
         }
+        // Gap (c): the decode charged core by `≤ 512·z + 108·R + 4096 + 128` and
+        // seg by `≤ seg_count + 1` (`image_bound`, setup 128). `z = z_len ≤ |b|`
+        // and `12·seg_count ≤ |b|` from the IDAT reader; `seg` started at 0.
+        proof {
+            assert(inflate_verus::limits::C_IN == 512 && inflate_verus::limits::C_OUT == 8
+                && inflate_verus::limits::C_INFL_FIXED == 4096 && inflate_verus::limits::C_SEG == 1) by (compute);
+            assert(work.core_steps@ <= c_prep + 512*z_len + 108*r_layout + 4096 + 128);
+            assert(work.seg_steps@ <= seg_n + 1);
+            assert(z_len <= b.len());
+            assert(seg_n <= b.len()) by (nonlinear_arith) requires 12*seg_n<=b.len();
+        }
+        let ghost c_dec=work.core_steps@;
+        let ghost s_dec=work.seg_steps@;
         assert(canvas.len()==output_len);
+        // `canvas@.len() == output_len == 4N` (output_len fixed before decode); so
+        // the `zero_all` charge is `4N`.
+        assert(canvas@.len() == 4*n_area);
         if doc.actl.is_some() && !doc.info.default_is_frame {
-            // Constructor canvas clear: this prefix discards its local Work
-            // (constructor charge is M3/gap-(c)), so charge the fill into a fresh
-            // scratch — threading work into zero_all forces no constructor-Work
-            // change this milestone.
-            let mut clear_work=crate::work::Work::new();
-            zero_all(&mut canvas,&mut clear_work);
+            // Constructor canvas clear: now charged onto the SAME threaded `work`,
+            // adding `canvas@.len() = 4N` core steps.
+            zero_all(&mut canvas,&mut work);
             proof {paint::initial_transparent(b@,doc.view(),pol,canvas@);}
         }else{proof {paint::initial_decoded(b@,doc.view(),pol,canvas@,default_z);}}
+        // Gap (c): assemble the full constructor charge. core ≤ 544|b| + 109R +
+        // 12N + 4743 (prepare 32|b|+519+R+8N, decode 512z+108R+4224 with z≤|b|,
+        // clear ≤ 4N); seg ≤ |b|+1 (unchanged by the clear).
+        proof {
+            assert(work.core_steps@ <= c_dec + 4*n_area);
+            assert(work.seg_steps@ == s_dec);
+            assert(c_dec <= (32*b.len()+519+r_layout+8*n_area) + 512*b.len() + 108*r_layout + 4224);
+            assert(work.core_steps@ <= 544*b.len()+109*r_layout+12*n_area+4743);
+            assert(work.seg_steps@ <= b.len()+1);
+            crate::frame_work_budget::constructor_charge_arith(b.len() as nat,r_layout,n_area,work.core_steps@,work.seg_steps@);
+        }
         proof {iterdata::constructor_default(b@,doc.view(),pol);iterdata::from_walk_rule(b@,iterdata::constructor_doc(doc.view()),pol);}
-        let receiver=Frames::from_decoded(b,pol,doc,raw,canvas,ev,cap,cap0);
+        let receiver=Frames::from_decoded(b,pol,doc,raw,canvas,ev,cap,cap0,Ghost(work.core_steps@),Ghost(work.seg_steps@));
+        proof {
+            // Tie the exported receiver quantities to the proved bound: R = raw_len,
+            // N = canvas_area(model_document).
+            assert(receiver.raw_len()==r_layout);
+            assert(crate::frame_work_budget::canvas_area(receiver.model_document())==n_area);
+            assert(receiver.ctor_charge());
+        }
         assert(crate::allocation_model::returned_frame_info(b@,pol.walk_view(),receiver.info_value().view()));
         proof {iterdata::default_intro(b@,receiver.doc.view(),pol);}
         assert(iterdata::default_success(b@,receiver.doc.view(),pol));
