@@ -888,6 +888,14 @@ pub open spec fn per_call_bound_seq(b: Seq<u8>, doc: m::Doc, pol: Policy) -> Seq
     Seq::new(doc.frames.len(), |k: int| per_call_bound(b, doc, pol, k as nat))
 }
 
+/// Index the per-call budget sequence: `per_call_bound_seq[k] == per_call_bound(k)`
+/// for `k < |doc.frames|`. Lets callers keep `per_call_bound_seq`/`per_call_bound`
+/// opaque in their own proof scope and recover the one entry they charge.
+pub proof fn per_call_bound_seq_index(b: Seq<u8>, doc: m::Doc, pol: Policy, k: nat)
+    requires k < doc.frames.len(),
+    ensures per_call_bound_seq(b, doc, pol)[k as int] == per_call_bound(b, doc, pol, k),
+{}
+
 /// `Σ_{k<n} Δ_k ≤ Σ_{k<n} physical_delta_k`: the charged span never exceeds the
 /// physical span pointwise (`charged_le_physical`), so the prefix sums are ordered.
 pub proof fn charged_sum_le_physical(b: Seq<u8>, doc: m::Doc, n: nat)
@@ -1672,6 +1680,363 @@ pub proof fn constructor_failure_capstone(b: Seq<u8>, r: nat, nn: nat, core: nat
 {
     constructor_charge_arith(b.len() as nat, r, nn, core, seg);
     summed_work_bound_constructor_failure(b, r, nn, core + seg);
+}
+
+/// Σ split at a zero tail: if every entry in `[m, n)` is zero, the prefix sum of
+/// length `n` equals the prefix sum of length `m`. Straight induction peeling the
+/// top entry, which is zero whenever `n > m`.
+pub proof fn seq_sum_zero_tail(s: Seq<nat>, m: nat, n: nat)
+    requires
+        m <= n,
+        forall|i: int| m <= i < n ==> (#[trigger] s[i]) == 0,
+    ensures seq_sum(s, n) == seq_sum(s, m),
+    decreases n,
+{
+    if n > m {
+        seq_sum_zero_tail(s, m, (n - 1) as nat);
+        assert(seq_sum(s, n) == seq_sum(s, (n - 1) as nat) + s[(n - 1) as int]);
+        assert(s[(n - 1) as int] == 0);
+    }
+}
+
+/// Σ termwise domination: a sequence pointwise ≤ another over the first `n`
+/// entries has a prefix sum ≤ the other's. Straight induction peeling the top
+/// entry.
+pub proof fn seq_sum_dominated(s: Seq<nat>, t: Seq<nat>, n: nat)
+    requires forall|i: int| 0 <= i < n ==> (#[trigger] s[i]) <= t[i],
+    ensures seq_sum(s, n) <= seq_sum(t, n),
+    decreases n,
+{
+    if n > 0 {
+        seq_sum_dominated(s, t, (n - 1) as nat);
+        assert(seq_sum(s, n) == seq_sum(s, (n - 1) as nat) + s[(n - 1) as int]);
+        assert(seq_sum(t, n) == seq_sum(t, (n - 1) as nat) + t[(n - 1) as int]);
+    }
+}
+
+/// Σ is insensitive to a push past its length: appending one entry to `s`
+/// leaves the prefix sum of any length `n ≤ s.len()` unchanged, because that
+/// prefix reads only the first `n` entries and `push` touches none of them.
+/// Straight induction peeling the top entry; `push` preserves `s[i]` for
+/// `i < s.len()`.
+pub proof fn seq_sum_push(s: Seq<nat>, x: nat, n: nat)
+    requires n <= s.len(),
+    ensures seq_sum(s.push(x), n) == seq_sum(s, n),
+    decreases n,
+{
+    if n > 0 {
+        seq_sum_push(s, x, (n - 1) as nat);
+        assert(s.push(x)[(n - 1) as int] == s[(n - 1) as int]);
+    }
+}
+
+/// Running-sum extend-by-a-charged-call step (T12 M5 driver): given the prefix
+/// sum of `s` (length exactly `n`) is at most the budget prefix sum, and the new
+/// entry `x` is at most the budget at index `n`, appending `x` keeps the sum at
+/// most the budget prefix sum of length `n+1`. Bundles the two `seq_sum` peels
+/// and `seq_sum_push` so the driver loop calls one opaque lemma instead of
+/// unfolding `seq_sum` inline (solver-load control, no `hide`).
+pub proof fn seq_sum_extend(s: Seq<nat>, pcb: Seq<nat>, x: nat, n: nat)
+    requires
+        n == s.len(),
+        seq_sum(s, n) <= seq_sum(pcb, n),
+        x <= pcb[n as int],
+    ensures seq_sum(s.push(x), (n + 1) as nat) <= seq_sum(pcb, (n + 1) as nat),
+{
+    seq_sum_push(s, x, n);
+    assert(s.push(x)[n as int] == x);
+    assert(seq_sum(s.push(x), (n + 1) as nat) == seq_sum(s.push(x), n) + s.push(x)[n as int]);
+    assert(seq_sum(pcb, (n + 1) as nat) == seq_sum(pcb, n) + pcb[n as int]);
+}
+
+/// Running-sum extend-by-a-zero-call step (T12 M5 driver, Iend/OOM terminal):
+/// appending a proved-zero entry leaves the prefix sum, which the budget prefix
+/// sum bounds and monotonicity lifts to the reached_count budget sum
+/// (`n <= rc`). One opaque lemma for the two zero terminals.
+pub proof fn seq_sum_extend_zero(s: Seq<nat>, pcb: Seq<nat>, n: nat, rc: nat)
+    requires
+        n == s.len(),
+        n <= rc,
+        seq_sum(s, n) <= seq_sum(pcb, n),
+    ensures seq_sum(s.push(0nat), (n + 1) as nat) <= seq_sum(pcb, rc),
+{
+    seq_sum_push(s, 0nat, n);
+    assert(s.push(0nat)[n as int] == 0nat);
+    assert(seq_sum(s.push(0nat), (n + 1) as nat)
+        == seq_sum(s.push(0nat), n) + s.push(0nat)[n as int]);
+    seq_sum_monotone(pcb, n, rc);
+}
+
+/// `seq_sum(s, 0) == 0`. A trivial base-case lemma the driver uses to establish
+/// its running-sum invariant before the loop while `seq_sum` is HIDDEN there
+/// (profiling showed `seq_sum`'s unfolding feeds a vstd seq-subrange broadcast
+/// storm, so the driver keeps it opaque and leans on these lemmas instead).
+pub proof fn seq_sum_zero(s: Seq<nat>)
+    ensures seq_sum(s, 0) == 0,
+{
+}
+
+/// `budget_prefix`: `Σ_{k<n} per_call_bound(b, doc, pol, k)` as a direct `nat`
+/// recursion, NOT a `seq_sum` over the `Seq::new` `per_call_bound_seq`. The
+/// driver's running-budget invariant uses this so the loop carries no `Seq::new`
+/// term — indexing one in a loop invariant sets off vstd's broadcast
+/// `lemma_seq_subrange_index` storm (profiled as the dominant rlimit cost). The
+/// `budget_prefix == seq_sum(per_call_bound_seq, n)` bridge (`budget_prefix_eq`)
+/// reconnects to the M4 summed envelope at the terminal, in its own query.
+pub open spec fn budget_prefix(b: Seq<u8>, doc: m::Doc, pol: Policy, n: nat) -> nat
+    decreases n,
+{
+    if n == 0 {
+        0
+    } else {
+        budget_prefix(b, doc, pol, (n - 1) as nat) + per_call_bound(b, doc, pol, (n - 1) as nat)
+    }
+}
+
+/// `budget_prefix(.., 0) == 0`. Base case for the driver's pre-loop invariant
+/// while `budget_prefix` is hidden there.
+pub proof fn budget_prefix_zero(b: Seq<u8>, doc: m::Doc, pol: Policy)
+    ensures budget_prefix(b, doc, pol, 0) == 0,
+{
+}
+
+/// `budget_prefix` is monotone in `n`: more calls never lower the summed budget
+/// (every `per_call_bound` summand is a `nat`). Straight induction.
+pub proof fn budget_prefix_monotone(b: Seq<u8>, doc: m::Doc, pol: Policy, n: nat, mm: nat)
+    requires n <= mm,
+    ensures budget_prefix(b, doc, pol, n) <= budget_prefix(b, doc, pol, mm),
+    decreases mm,
+{
+    if mm > n {
+        budget_prefix_monotone(b, doc, pol, n, (mm - 1) as nat);
+    }
+}
+
+/// `budget_prefix(.., n) == seq_sum(per_call_bound_seq, n)` for `n` within the
+/// frame count: the direct `nat` recursion agrees termwise with the `seq_sum`
+/// over `per_call_bound_seq` (`per_call_bound_seq_index` identifies entry `k`).
+/// Lets the terminal discharge trade the driver's `budget_prefix` hypothesis for
+/// the `seq_sum(per_call_bound_seq, ..)` the M4 `summed_work_bound_frames_p`
+/// speaks, away from the driver loop.
+pub proof fn budget_prefix_eq(b: Seq<u8>, doc: m::Doc, pol: Policy, n: nat)
+    requires n <= doc.frames.len(),
+    ensures budget_prefix(b, doc, pol, n) == seq_sum(per_call_bound_seq(b, doc, pol), n),
+    decreases n,
+{
+    if n > 0 {
+        budget_prefix_eq(b, doc, pol, (n - 1) as nat);
+        per_call_bound_seq_index(b, doc, pol, (n - 1) as nat);
+        assert(seq_sum(per_call_bound_seq(b, doc, pol), n)
+            == seq_sum(per_call_bound_seq(b, doc, pol), (n - 1) as nat)
+                + per_call_bound_seq(b, doc, pol)[(n - 1) as int]);
+    }
+}
+
+/// Running-budget extend by a charged call: the `budget_prefix` analogue of
+/// `seq_sum_extend`, used by the driver with `seq_sum`/`budget_prefix` hidden.
+pub proof fn budget_extend(s: Seq<nat>, b: Seq<u8>, doc: m::Doc, pol: Policy, x: nat, n: nat)
+    requires
+        n == s.len(),
+        seq_sum(s, n) <= budget_prefix(b, doc, pol, n),
+        x <= per_call_bound(b, doc, pol, n),
+    ensures seq_sum(s.push(x), (n + 1) as nat) <= budget_prefix(b, doc, pol, (n + 1) as nat),
+{
+    seq_sum_push(s, x, n);
+    assert(s.push(x)[n as int] == x);
+    assert(seq_sum(s.push(x), (n + 1) as nat) == seq_sum(s.push(x), n) + s.push(x)[n as int]);
+}
+
+/// Running-budget extend by a zero call (Iend/OOM terminal), lifted to the
+/// reached_count budget by monotonicity.
+pub proof fn budget_extend_zero(s: Seq<nat>, b: Seq<u8>, doc: m::Doc, pol: Policy, n: nat, rc: nat)
+    requires
+        n == s.len(),
+        n <= rc,
+        seq_sum(s, n) <= budget_prefix(b, doc, pol, n),
+    ensures seq_sum(s.push(0nat), (n + 1) as nat) <= budget_prefix(b, doc, pol, rc),
+{
+    seq_sum_push(s, 0nat, n);
+    assert(s.push(0nat)[n as int] == 0nat);
+    assert(seq_sum(s.push(0nat), (n + 1) as nat)
+        == seq_sum(s.push(0nat), n) + s.push(0nat)[n as int]);
+    budget_prefix_monotone(b, doc, pol, n, rc);
+}
+
+/// Σ-of-ACTUALS running step (T12 M5, nat-accumulator witness): a running total
+/// `recorded` of the ACTUAL per-call counted work, at most the summed budget
+/// over the calls so far, stays within budget after one more charged call whose
+/// real work `x` is at most that call's per-call budget. This is the storm-free
+/// `nat` analogue of `budget_extend` — no `Seq`, so the driver loop carries no
+/// Seq term for vstd's broadcast subrange lemma to storm on. `budget_prefix`
+/// peels one step: `budget_prefix(n+1) == budget_prefix(n) + per_call_bound(n)`.
+pub proof fn budget_step(b: Seq<u8>, doc: m::Doc, pol: Policy, recorded: nat, x: nat, n: nat)
+    requires
+        recorded <= budget_prefix(b, doc, pol, n),
+        x <= per_call_bound(b, doc, pol, n),
+    ensures recorded + x <= budget_prefix(b, doc, pol, (n + 1) as nat),
+{
+}
+
+// ----------------------------------------------------------------------------
+// E2 bridge lemmas (T12 M5): tie the RUNTIME call history (the `prefix` of
+// successfully inflated frames and the terminal `frame_data` outcome) to the
+// mathematical `reached_count`. These let the driver capstone discharge the
+// `j ≤ reached_count` and terminal split-point facts of `trace_sum_bound` from
+// what `try_next` postconditions and `iterator_wf` expose. Pure sibling proofs
+// over `iterator_data_model`'s `suffix`/`frame_data`; nothing new is revealed.
+
+/// `suffix` collapses over an all-success prefix: if frames `[start, n)` all
+/// inflate (`frame_ok`), `suffix` from `start` equals `suffix` from `n`. Each
+/// successful frame makes `suffix(k) == suffix(k+1)` (`suffix_step`).
+pub proof fn suffix_collapse(b: Seq<u8>, doc: m::Doc, p: Policy, start: nat, n: nat)
+    requires
+        start <= n <= idm::count(doc),
+        forall|i: nat| start <= i < n ==> #[trigger] idm::frame_ok(b, doc, p, i),
+    ensures idm::suffix(b, doc, p, start) == idm::suffix(b, doc, p, n),
+    decreases n - start,
+{
+    if start < n {
+        idm::suffix_step(b, doc, p, start);
+        assert(idm::frame_ok(b, doc, p, start));
+        match idm::frame_data(b, doc, p, start) {
+            Some(Ok(_)) => {
+                assert(idm::suffix(b, doc, p, start) == idm::suffix(b, doc, p, start + 1));
+                suffix_collapse(b, doc, p, start + 1, n);
+            },
+            _ => {
+                assert(!idm::frame_ok(b, doc, p, start));
+            },
+        }
+    }
+}
+
+/// A run that has inflated the first `n` frames has reached at least `n`:
+/// `prefix(0,n)` gives `n ≤ reached_count`. Collapse `suffix(0) == suffix(n)`,
+/// and `summary_bounds` gives `n ≤ suffix(n).frames`; `reached_from(0)` is at
+/// least `suffix(0).frames`.
+pub proof fn reached_covers_prefix(b: Seq<u8>, doc: m::Doc, p: Policy, n: nat)
+    requires n <= idm::count(doc), idm::prefix(b, doc, p, n),
+    ensures n <= reached_count(b, doc, p),
+{
+    assert forall|i: nat| 0 <= i < n implies #[trigger] idm::frame_ok(b, doc, p, i) by {}
+    suffix_collapse(b, doc, p, 0, n);
+    idm::summary_bounds(b, doc, p, n);
+}
+
+/// A run that inflated `[0,n)` then hit a DATA ERROR at frame `n` (`n < count`)
+/// has `reached_count == n+1` — the attempted failing frame is included
+/// (`End::Format` adds one). Collapse `suffix(0) == suffix(n)`; `suffix_step` at
+/// `n` with a `Some(Err)` outcome lands `Projection{frames:n, end:Format(e)}`.
+pub proof fn reached_at_format(b: Seq<u8>, doc: m::Doc, p: Policy, n: nat, e: crate::png::Error)
+    requires
+        idm::prefix(b, doc, p, n), n < idm::count(doc),
+        idm::frame_data(b, doc, p, n) == Some(Result::<(), crate::png::Error>::Err(e)),
+    ensures reached_count(b, doc, p) == n + 1,
+{
+    suffix_collapse(b, doc, p, 0, n);
+    idm::suffix_step(b, doc, p, n);
+}
+
+/// A run that inflated ALL `count` frames (reached Iend) has `reached_count ==
+/// count`. Collapse `suffix(0) == suffix(count)`; `suffix_step` past the end
+/// lands `Projection{frames:count, end:Iend}`.
+pub proof fn reached_at_end(b: Seq<u8>, doc: m::Doc, p: Policy)
+    requires idm::prefix(b, doc, p, idm::count(doc)),
+    ensures reached_count(b, doc, p) == idm::count(doc),
+{
+    suffix_collapse(b, doc, p, 0, idm::count(doc));
+    idm::suffix_step(b, doc, p, idm::count(doc));
+}
+
+/// Gap (a) (T12 M5) — the a-posteriori Σ-of-ACTUALS bound. `trace` is a finite
+/// call trace whose entry `k` is call `k`'s ACTUAL recorded work
+/// (`last_call_core + last_call_seg`), threaded append-only through `try_next`.
+/// Given the public transition facts of a successful-constructor animated run,
+/// the constructor charge plus the WHOLE recorded sum fits the frozen T12 summed
+/// envelope `C_WORK·(|b|+R+N+P)+C_FIXED` with `P = frozen_p(b,doc,p)`. This is
+/// the object plan:97-106 calls for: not a disconnected existential, but the
+/// actual recorded sum of a concrete run tied to the budget the per-call
+/// postcondition already proves.
+///
+/// The one driver-supplied hypothesis is `recorded ≤ budget_prefix(reached_count)`:
+/// the whole ACTUAL recorded sum is at most the summed per-call budget over the
+/// reached prefix. `recorded` is the driver's `nat` accumulator — the running
+/// total of each concrete call's real counted work (`last_call_core +
+/// last_call_seg`), a private erased observation, NOT a free nat. The driver
+/// establishes the hypothesis from its running-budget loop invariant and the
+/// terminal step (the single terminal/fused call adds zero — Iend/OOM — or is
+/// bounded by its own per-call budget — Format — via E1/E2). Keeping the whole
+/// per-call argument on the driver side lets this lemma stay a thin transitivity
+/// over `summed_work_bound_frames_p`, whose RHS already carries the exact frozen
+/// `P`. Policy-indexed via `p` and `frozen_p(b,doc,p)`; the STRICT corollary is
+/// the instantiation `p := STRICT`.
+///
+/// Proof: `budget_prefix_eq` identifies `budget_prefix(reached_count)` with
+/// `seq_sum(per_call_bound_seq, reached_count)` (reached_count within the frame
+/// count, `reached_le_count`); `summed_work_bound_frames_p` gives `try_new_steps
+/// + seq_sum(pcb, reached_count) ≤ RHS`; the hypothesis bounds `recorded` by that
+/// same sum; transitivity closes it. (This is the `nat`-accumulator witness of
+/// the Σ-of-actuals object: it replaces the earlier pushed-`Seq` witness, whose
+/// per-iteration `Seq::push` set off a vstd broadcast subrange trigger storm that
+/// blew the driver loop's rlimit — plan:125 "client-side history extension".)
+pub proof fn trace_sum_bound(
+    b: Seq<u8>, doc: m::Doc, root: nat, p: Policy, r: nat, nn: nat, try_new_steps: nat,
+    recorded: nat,
+)
+    requires
+        transport::result(b, doc, root),
+        doc.actl.is_some(),
+        idm::from_walk(b, doc, p),
+        idm::default_success(b, doc, p),
+        canvas_area(doc) <= nn,
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+        recorded <= budget_prefix(b, doc, p, reached_count(b, doc, p)),
+    ensures
+        try_new_steps + recorded
+            <= (crate::work::C_WORK as nat) * (b.len() + r + nn + frozen_p(b, doc, p))
+                + (crate::work::C_FIXED as nat),
+{
+    // Bridge the driver's budget_prefix hypothesis to the seq_sum over
+    // per_call_bound_seq that the M4 summed envelope speaks (reached_count is
+    // within the frame count), then add the constructor charge.
+    reached_le_count(b, doc, p, 0);
+    budget_prefix_eq(b, doc, p, reached_count(b, doc, p));
+    summed_work_bound_frames_p(b, doc, root, p, r, nn, try_new_steps);
+}
+
+/// STRICT corollary (Q2 boundary) — the LITERAL frozen reading of the
+/// Σ-of-actuals object: `trace_sum_bound` at `p == STRICT`, with `P ==
+/// frozen_p(b, doc, STRICT)` and `N == canvas_area(doc)`. This is the frozen T12
+/// summed object (THEOREMS.md:123) specialized to the STRICT policy — the only
+/// sound reading per the boundary council (the literal bare `N,R,P` reading is
+/// unsound; the policy-indexed form is canonical, and `p := STRICT` recovers the
+/// frozen constants). It is NOT, and must not be read as, the owner-gated "T12
+/// holds for every record" sign-off CLAIM (which quantifies over all records and
+/// awaits the owner's Q2 decision); it is one policy instance of the proved
+/// policy-indexed theorem.
+pub proof fn trace_sum_bound_strict(
+    b: Seq<u8>, doc: m::Doc, root: nat, r: nat, nn: nat, try_new_steps: nat,
+    recorded: nat,
+)
+    requires
+        transport::result(b, doc, root),
+        doc.actl.is_some(),
+        idm::from_walk(b, doc, crate::policy::STRICT),
+        idm::default_success(b, doc, crate::policy::STRICT),
+        canvas_area(doc) <= nn,
+        try_new_steps
+            <= (crate::work::C_CALL as nat) * (b.len() + r + nn) + (crate::work::C_FIXED as nat),
+        recorded
+            <= budget_prefix(b, doc, crate::policy::STRICT,
+                reached_count(b, doc, crate::policy::STRICT)),
+    ensures
+        try_new_steps + recorded
+            <= (crate::work::C_WORK as nat)
+                * (b.len() + r + nn + frozen_p(b, doc, crate::policy::STRICT))
+                + (crate::work::C_FIXED as nat),
+{
+    trace_sum_bound(b, doc, root, crate::policy::STRICT, r, nn, try_new_steps, recorded);
 }
 
 } // verus!

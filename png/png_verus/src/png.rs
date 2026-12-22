@@ -2023,6 +2023,260 @@ impl<'a> Frames<'a> {
         result
     }
 
+    /// Confined transport bridge (T12 M5): derive `transport::result` for the
+    /// animated source from `source_wf`, revealing `source_wf`/`source_document`
+    /// ONLY inside this proof fn. Keeping the reveal out of
+    /// `animated_trace_capstone` is load-bearing: `reveal` is a function-scope
+    /// fuel directive, so a `reveal(source_wf)` in the driver leaks `Doc::wf`'s
+    /// fuel into the loop's invariant AIR (the invariant mentions `source_wf`),
+    /// which Verus miscompiles to an undeclared-fuel-variable internal error. The
+    /// reveal confined here never reaches the loop.
+    proof fn source_transport(&self)
+        requires self.source_wf(), self.model_document().actl.is_some(),
+        ensures crate::frame_transport_model::result(self.model_input(), self.model_document(),
+            crate::frame_transport_model::header_end(self.model_input())),
+    {
+        reveal(Frames::source_wf);
+        // Doc::view maps actl Some->Some, so self.doc.actl.is_some().
+        assert(self.doc.actl.is_some());
+        crate::frame_state::source_result(self.b@, self.doc);
+    }
+
+    /// Gap (a) (T12 M5) — the Σ-of-ACTUALS capstone. Consumes a freshly
+    /// constructed ANIMATED receiver (as `try_new`/`try_new_with_policy` returns
+    /// on a stream whose constructor gate succeeded and whose `acTL` is present)
+    /// and drives it to exhaustion through REAL `try_next` calls, accumulating a
+    /// ghost call TRACE from the public per-call accessors
+    /// `last_call_core()/last_call_seg()`. This is the client-side history
+    /// extension plan:125 blesses: the trace is NOT a receiver field and
+    /// `try_next`'s contract is unchanged; each entry is one concrete call's
+    /// ACTUAL recorded work. The loop invariant carries a single running-sum
+    /// inequality `seq_sum(trace, returned) <= seq_sum(per_call_bound_seq,
+    /// returned)` — no per-entry quantifier — maintained one step per active call
+    /// (E1: `frame_index()==returned` from `native_history`; the per-call
+    /// postcondition bounds the new entry `x <= per_call_bound(returned)`). At the
+    /// terminal call the E2 bridge (`reached_at_format`/`reached_covers_prefix`)
+    /// lifts that running sum to `seq_sum(per_call_bound_seq, reached_count)` (the
+    /// single terminal entry is a proved-zero Iend/OOM call, or a Format attempt
+    /// at `reached_count == returned+1`), and `trace_sum_bound` discharges the
+    /// whole object: the constructor charge plus the WHOLE recorded trace sum fits
+    /// the frozen policy-indexed T12 envelope
+    /// `C_WORK*(|b|+R+N+frozen_p(b,doc,p))+C_FIXED`. Not a disconnected
+    /// existential (THEOREMS.md:7): the receiver is concrete, the calls are real.
+    #[cfg(verus_only)]
+    #[verifier::spinoff_prover]
+    pub fn animated_trace_capstone(mut self)
+        requires
+            self.strict_events_wf(), self.pixel_wf(), self.source_wf(), self.iterator_wf(),
+            self.buffers_wf(), self.initial_wf(), self.allocation_wf(), self.default_data_ok(),
+            self.ctor_charge(),
+            self.model_document().actl.is_some(),
+            self.history_view() == iterdata::initial(),
+    {
+        // Keep the budget specs folded for the whole driver loop. The witness for
+        // the Σ-of-actuals object is a `nat` accumulator `recorded` (NOT a pushed
+        // Seq): profiling the earlier pushed-Seq witness showed the rlimit was
+        // spent in vstd's broadcast `lemma_seq_subrange_index` (s[j..k][i]==s[i+j])
+        // firing ~26k times — the per-iteration `Seq::push` and `seq_sum` unfolds
+        // set off a subrange trigger storm. The `nat` accumulator carries no Seq in
+        // the loop, so the storm cannot start; the budget specs stay folded
+        // (`per_call_bound`/`budget_prefix` reference doc.frames and would else
+        // unfold into the transport quantifiers), and the per-step `budget_step`
+        // lemma does the `nat` arithmetic opaquely. The
+        // `reveal_with_fuel(Doc::wf, 1)` is a workaround for a Verus codegen bug:
+        // once any fuel directive is present Verus must emit a fuel declaration
+        // for every fuel-bearing spec the function references but misses
+        // `walk_state::Doc::wf` (reached via the loop invariant's `source_wf`),
+        // producing an undeclared-fuel-variable ill-typed-AIR internal error;
+        // naming Doc::wf here forces its declaration at its default fuel (1).
+        hide(crate::frame_work_budget::per_call_bound);
+        hide(crate::frame_work_budget::budget_prefix);
+        hide(crate::frame_work_budget::reached_count);
+        hide(crate::frame_transport_model::result);
+        reveal_with_fuel(Doc::wf, 1);
+        let ghost bb = self.model_input();
+        let ghost doc = self.model_document();
+        let ghost pol = self.model_policy();
+        let ghost rawl = self.raw_len();
+        let ghost ca = crate::frame_work_budget::canvas_area(doc);
+        let ghost ctor_steps = self.ctor_steps();
+        let ghost root = crate::frame_transport_model::header_end(bb);
+        proof {
+            // transport::result(bb, doc, root): derived in a confined helper so the
+            // source_wf reveal never reaches the loop invariant's AIR (see
+            // source_transport). No reveal of source_wf/Doc::wf in this driver.
+            self.source_transport();
+            // from_walk(bb, doc, pol) from iterator_wf.
+            self.allocation_history();
+            // default_success(bb, doc, pol) from default_data_ok (closed spec whose
+            // body IS default_success; transparent in-module, no reveal needed).
+            assert(iterdata::default_success(bb, doc, pol));
+        }
+        // The Σ-of-ACTUALS accumulator: a ghost `nat` running total of each
+        // concrete call's real counted work. plan:125 "client-side history
+        // extension" — a driver-local erased observation, NOT a Frames field and
+        // NOT in any wf predicate, so it perturbs neither try_next's contract nor
+        // the near-rlimit neighbours. Every increment below is exactly
+        // last_call_core()+last_call_seg() of one real call; it is never a free nat.
+        let ghost mut recorded: nat = 0;
+        proof {
+            // Base case of the running-budget invariant (budget_prefix hidden):
+            // recorded == 0 == budget_prefix(.., 0).
+            crate::frame_work_budget::budget_prefix_zero(bb, doc, pol);
+        }
+        loop
+            invariant
+                self.model_input() == bb, self.model_document() == doc, self.model_policy() == pol,
+                doc.actl.is_some(),
+                // Pin the canvas-area equation verbatim: `canvas_area` is an open
+                // spec, so the pre-loop `let ca = canvas_area(doc)` stores the
+                // UNFOLDED `ca == doc.ihdr.w*doc.ihdr.h`. Carrying the folded form in
+                // the invariant lets it match `capstone_discharge`'s `ca ==
+                // canvas_area(doc)` precondition syntactically in the terminal arms
+                // (otherwise the zero-work arms, which call no `doc`-mentioning
+                // budget lemma, never re-fold the term). ca, doc immutable ⟹ trivial.
+                ca == crate::frame_work_budget::canvas_area(doc),
+                self.strict_events_wf(), self.pixel_wf(), self.source_wf(), self.iterator_wf(),
+                self.buffers_wf(), self.initial_wf(), self.allocation_wf(), self.default_data_ok(),
+                matches!(self.history_view().phase, iterdata::Phase::Active),
+                self.history_view().returned == self.call_count(),
+                self.history_view().returned <= iterdata::count(doc),
+                // Running-budget invariant: the ACTUAL recorded work so far is at
+                // most the summed per-call budget over the same number of returned
+                // calls, stated with the `nat`-recursion `budget_prefix` (no Seq),
+                // so the loop carries nothing for the subrange broadcast storm. The
+                // terminal step lifts this to the reached_count budget sum.
+                recorded <= crate::frame_work_budget::budget_prefix(bb, doc, pol,
+                    self.history_view().returned),
+                crate::frame_transport_model::result(bb, doc, root),
+                iterdata::from_walk(bb, doc, pol),
+                iterdata::default_success(bb, doc, pol),
+                ctor_steps
+                    <= (crate::work::C_CALL as nat) * (bb.len() + rawl + ca)
+                        + (crate::work::C_FIXED as nat),
+            decreases iterdata::count(doc) - self.history_view().returned,
+        {
+            let ghost or = self.history_view().returned;
+            let ghost old_hist = self.history_view();
+            let ghost old_recorded = recorded;
+            let ghost pcb_or = self.pending_call_bound();
+            proof {
+                // E1: in the Active animated phase, frame_index()==Some(returned),
+                // so the pending per-call bound is per_call_bound(..., or).
+                self.execution_context();
+                assert(self.frame_index() == Some(or));
+                assert(pcb_or == crate::frame_work_budget::per_call_bound(bb, doc, pol, or));
+                // The inflated prefix of length `or` holds (history_wf), feeding the
+                // E2 reached_count lemmas after the terminal call.
+                iterdata::history_context(bb, doc, pol, old_hist);
+                assert(iterdata::prefix(bb, doc, pol, or));
+                assert(self.call_count() == or);
+            }
+            match self.try_next_counted() {
+                Ok(Some(_)) => {
+                    let ghost x = (self.last_call_core() + self.last_call_seg()) as nat;
+                    proof {
+                        // Active continues: returned'==or+1. Charge this call's real
+                        // work x into recorded; x is bounded by its per-call budget
+                        // (E1 positional fact + the landed per-call postcondition), so
+                        // budget_step extends the running-budget invariant to or+1.
+                        recorded = old_recorded + x;
+                        self.execution_context();
+                        iterdata::history_context(bb, doc, pol, self.history_view());
+                        assert(self.history_view().returned == or + 1);
+                        assert(iterdata::count(doc) == doc.frames.len());
+                        assert(or < iterdata::count(doc));
+                        assert(x <= crate::frame_work_budget::per_call_bound(bb, doc, pol, or));
+                        crate::frame_work_budget::budget_step(bb, doc, pol, old_recorded, x, or);
+                    }
+                    // fall through: loop back (decreases: returned grew).
+                },
+                Ok(None) => {
+                    let ghost x = (self.last_call_core() + self.last_call_seg()) as nat;
+                    proof {
+                        // Terminal exhaustion/fused: this call's work is zero. or <=
+                        // reached_count (reached_covers_prefix), so recorded lifts by
+                        // monotonicity to the reached_count budget sum.
+                        assert(x == 0);
+                        recorded = old_recorded + x;
+                        let rc = crate::frame_work_budget::reached_count(bb, doc, pol);
+                        crate::frame_work_budget::reached_covers_prefix(bb, doc, pol, or);
+                        crate::frame_work_budget::budget_prefix_monotone(bb, doc, pol, or, rc);
+                        Self::capstone_discharge(bb, doc, root, pol, rawl, ca, ctor_steps, recorded);
+                    }
+                    return;
+                },
+                Err(TryError::Format(e)) => {
+                    let ghost x = (self.last_call_core() + self.last_call_seg()) as nat;
+                    proof {
+                        // Terminal Format: call_eq on the PRE-call history gives
+                        // frame_data(or)==Some(Err(e)) and or<count, so the attempt is
+                        // the charged call and reached_count==or+1. x<=pcb_or.
+                        assert(x <= pcb_or);
+                        recorded = old_recorded + x;
+                        let rc = crate::frame_work_budget::reached_count(bb, doc, pol);
+                        iterdata::call_context(bb, doc, pol, old_hist, iterdata::Call::Format(e));
+                        assert(iterdata::count(doc) == doc.frames.len());
+                        assert(or < iterdata::count(doc));
+                        crate::frame_work_budget::reached_at_format(bb, doc, pol, or, e);
+                        assert(rc == (or + 1) as nat);
+                        // x<=per_call_bound(or); budget_step lands recorded at the
+                        // length or+1 == rc budget sum.
+                        assert(x <= crate::frame_work_budget::per_call_bound(bb, doc, pol, or));
+                        crate::frame_work_budget::budget_step(bb, doc, pol, old_recorded, x, or);
+                        Self::capstone_discharge(bb, doc, root, pol, rawl, ca, ctor_steps, recorded);
+                    }
+                    return;
+                },
+                Err(TryError::OutOfMemory(_)) => {
+                    let ghost x = (self.last_call_core() + self.last_call_seg()) as nat;
+                    proof {
+                        // Terminal OOM: a Saved reservation failed; this call's work is
+                        // zero. Same monotone lift as Iend.
+                        assert(x == 0);
+                        recorded = old_recorded + x;
+                        let rc = crate::frame_work_budget::reached_count(bb, doc, pol);
+                        crate::frame_work_budget::reached_covers_prefix(bb, doc, pol, or);
+                        crate::frame_work_budget::budget_prefix_monotone(bb, doc, pol, or, rc);
+                        Self::capstone_discharge(bb, doc, root, pol, rawl, ca, ctor_steps, recorded);
+                    }
+                    return;
+                },
+            }
+        }
+    }
+
+    /// Terminal discharge shared by the three `animated_trace_capstone` exits:
+    /// given the driver's established running-budget hypothesis `seq_sum(trace,
+    /// calls) <= budget_prefix(.., reached_count)` — the whole recorded sum is at
+    /// most the summed per-call budget over the reached prefix — hand off to
+    /// `trace_sum_bound`, which bridges `budget_prefix` to the M4 seq_sum envelope,
+    /// adds the constructor charge, and closes the frozen policy-indexed envelope.
+    #[verifier::spinoff_prover]
+    proof fn capstone_discharge(
+        bb: Seq<u8>, doc: crate::document_model::Doc, root: nat, pol: Policy,
+        rawl: nat, ca: nat, ctor_steps: nat, recorded: nat,
+    )
+        requires
+            crate::frame_transport_model::result(bb, doc, root),
+            doc.actl.is_some(),
+            iterdata::from_walk(bb, doc, pol),
+            iterdata::default_success(bb, doc, pol),
+            ca == crate::frame_work_budget::canvas_area(doc),
+            ctor_steps
+                <= (crate::work::C_CALL as nat) * (bb.len() + rawl + ca) + (crate::work::C_FIXED as nat),
+            recorded
+                <= crate::frame_work_budget::budget_prefix(bb, doc, pol,
+                    crate::frame_work_budget::reached_count(bb, doc, pol)),
+        ensures
+            ctor_steps + recorded
+                <= (crate::work::C_WORK as nat)
+                    * (bb.len() + rawl + ca + crate::frame_work_budget::frozen_p(bb, doc, pol))
+                    + (crate::work::C_FIXED as nat),
+    {
+        crate::frame_work_budget::trace_sum_bound(bb, doc, root, pol, rawl, ca, ctor_steps, recorded);
+    }
+
     /// The frame decoder under a named profile: the walk (with the R4 fallback
     /// of `apng_errors = Static`), `Raw` and `Output`, and the default image;
     /// its errors are the constructor's. THEOREMS.md writes it
@@ -2365,6 +2619,40 @@ impl<'a> Frames<'a> {
                 final(self).last_call_core()+final(self).last_call_seg() <= old(self).pending_call_bound(),
     {
         self.next_logged()
+    }
+
+    /// T12 M5 capstone-local narrowing of `try_next`: a REAL `try_next` call
+    /// whose exported postcondition is the SMALL subset the Σ-of-actuals driver
+    /// needs. `try_next`'s full postcondition carries four heavy STRICT
+    /// equivalence predicates (Prog_ITER_native, native_call_eq, Prog_ITER,
+    /// call_eq over frame_equivalence); keeping them in the driver loop's solver
+    /// context blows the per-query rlimit, and the driver cannot `hide` them (a
+    /// function-scope fuel directive in a loop whose invariant mentions
+    /// `source_wf` triggers a Verus `Doc::wf` ill-typed-AIR bug). This wrapper
+    /// re-exports only the wf-preservation, model-constant, history-advance,
+    /// per-call numeric bound, zero-charge, and `call_eq` facts — proved by
+    /// matching against `try_next`'s ensures in this wrapper's own (one-shot)
+    /// query, not the loop's. The decoder call itself is unchanged.
+    #[cfg(verus_only)]
+    #[verifier::spinoff_prover]
+    fn try_next_counted(&mut self) -> (r: Result<Option<FrameView<'_>>,TryError>)
+        requires old(self).strict_events_wf(),
+            old(self).pixel_wf(),old(self).source_wf(),old(self).iterator_wf(),old(self).buffers_wf(),old(self).initial_wf(),old(self).allocation_wf(),old(self).default_data_ok(),
+        ensures
+            final(self).strict_events_wf(),final(self).pixel_wf(),final(self).source_wf(),final(self).iterator_wf(),
+            final(self).buffers_wf(),final(self).initial_wf(),final(self).allocation_wf(),final(self).default_data_ok(),
+            final(self).model_input()==old(self).model_input(),final(self).model_document()==old(self).model_document(),final(self).model_policy()==old(self).model_policy(),
+            final(self).call_count()==old(self).call_count()+1,
+            matches!(r,Ok(Some(_))) ==> final(self).history_view().returned==old(self).history_view().returned+1
+                && (old(self).model_document().actl.is_some() ==> final(self).history_view().phase==iterdata::Phase::Active),
+            !matches!(r,Ok(Some(_))) ==> final(self).history_view().returned==old(self).history_view().returned,
+            (matches!(r,Ok(Some(_))) || matches!(r,Err(TryError::Format(_)))) ==>
+                final(self).last_call_core()+final(self).last_call_seg() <= old(self).pending_call_bound(),
+            matches!(r,Ok(None)) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            matches!(r,Err(TryError::OutOfMemory(_))) ==> final(self).last_call_core()==0 && final(self).last_call_seg()==0,
+            iterdata::call_eq(old(self).model_input(),old(self).model_document(),old(self).model_policy(),old(self).history_view(),iterdata::kind(r)),
+    {
+        self.try_next()
     }
 
     proof fn source_context(&self)
@@ -2880,7 +3168,13 @@ impl<'a> Frames<'a> {
         assert(disposal<=5*crate::frame_work_budget::prev_area(self.doc.view(),k as nat));
     }
 
-    /// Paint/dispose state composition is separate from the allocation-log query.
+    /// M5: thin caller preserving `finish_job`'s exact external contract (same
+    /// signature/requires/ensures as before the split, incl the `paint::MK`
+    /// postcondition). It delegates all exec work + the non-MK postconditions to
+    /// `finish_job_work`, which also forwards `MK`'s two ingredients (`progress` +
+    /// `drawing_frame`); this fn then runs `mk_intro` to assemble `MK` and emits it.
+    /// The `MK`-unfold (vstd array/seq_new broadcast storm) now lives in THIS query
+    /// with its own full rlimit budget, not stacked on the exec query.
     fn finish_job(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<Events,TryError>)
         requires old(self).strict_events_wf(),
             old(self).source_wf(),old(self).allocation_wf(),crate::alloc_guard::all_ok(old(self).log_view()),old(self).buffers_wf(),old(self).state.done(),job.wf(old(self).b@,old(self).doc),
@@ -2906,6 +3200,87 @@ impl<'a> Frames<'a> {
                     crate::colour_model::from_doc(old(self).doc.view(),old(self).b@),old(self).pol,old(self).doc.ihdr.w as nat,
                     composite::rect(job.control.x,job.control.y,job.control.w,job.control.h),job.control.blend==1,
                     previous_regions(job.previous),old(self).snapshot@,old(self).canvas@,final(self).canvas@,job.reader.is_none()),
+                None=>false,
+            },
+            final(work).steps() <= old(work).steps()
+                + (match job.previous {Some(((_px,_py,pw,ph),d))=>if d==1||d==2 {rect_cost(pw as nat,ph as nat)}else{0nat},None=>0nat})
+                + (if job.effective_dispose==2 {rect_cost(job.control.w as nat,job.control.h as nat)}else{0nat})
+                + crate::frame_work_budget::tight_image_budget(old(self).b@,old(self).doc.frame_ranges@[job.index as int]),
+    {
+        hide(Doc::wf);hide(crate::frame_transport_model::control_record);
+        hide(crate::png::rect_cost);
+        hide(crate::frame_work_budget::tight_image_budget);
+        let f=job.control;let k=job.index;let reuse=job.reader.is_none();
+        let ghost prev=job.previous;
+        let ghost original=self.canvas@;
+        let ghost reference=self.snapshot@;
+        let r=self.finish_job_work(job,Tracked(activity),work);
+        proof {
+            // Assemble MK from finish_job_work's forwarded progress+drawing_frame
+            // ingredients (mk_intro's exact requires, stated over old canvas@ =
+            // `before` and final canvas@ = `after`). This is the ONLY heavy content
+            // in this query — the MK open-unfold storm — now on its own budget.
+            if r.is_ok() {
+                let z=crate::document_model::frame_stream(self.b@,self.doc.view(),k as nat).unwrap();
+                paint::mk_intro(z,crate::image::raster_context(self.doc,f.w,f.h,self.pol),crate::colour_model::from_doc(self.doc.view(),self.b@),
+                    self.pol,self.doc.ihdr.w as nat,composite::rect(f.x,f.y,f.w,f.h),f.blend==1,previous_regions(prev),reference,
+                    original,self.canvas@,reuse);
+            }
+        }
+        r
+    }
+
+    /// Paint/dispose state composition is separate from the allocation-log query.
+    /// M5: this bears the exec work (dispose/draw/resume/commit) and ALL of
+    /// `finish_job`'s postconditions EXCEPT the `paint::MK` frame-composition one;
+    /// in its place it ensures `MK`'s two ingredients — the per-pixel `progress`
+    /// predicate (forwarded from `draw_selected`) and the `drawing_frame` relation.
+    /// `finish_job` (its thin caller) assembles `MK` from these via `mk_intro` and
+    /// emits the `MK` postcondition. The split gives the `MK`-unfold query (which
+    /// storms the vstd `lemma_array_index`/`lemma_seq_new_index` broadcasts over the
+    /// `Seq::new(before.len(),|_|0)` initial) its own full per-function rlimit
+    /// budget, separate from the exec/precondition budget here — M5's module growth
+    /// had tipped the combined query marginally over. No solver option, spinoff, or
+    /// contract change; `finish_job`'s external contract is preserved exactly.
+    fn finish_job_work(&mut self,job: crate::frame_state::FrameJob<'a>,Tracked(activity): Tracked<&mut crate::png::IteratorActivity>,work: &mut crate::work::Work) -> (r: Result<Events,TryError>)
+        requires old(self).strict_events_wf(),
+            old(self).source_wf(),old(self).allocation_wf(),crate::alloc_guard::all_ok(old(self).log_view()),old(self).buffers_wf(),old(self).state.done(),job.wf(old(self).b@,old(self).doc),
+            old(self).restores_previous(job.previous),
+            job.reader.is_none() ==> iterdata::frame_ok(old(self).b@,old(self).doc.view(),old(self).pol,job.index as nat),
+            job.reader.is_none() ==> old(self).initial_pixels() && job.previous.is_none(),
+            crate::frame_state::previous_needs_saved(job.previous) || job.effective_dispose==2 ==> old(self).saved.is_some(),
+            old(self).saved.is_some()==crate::frame_transport_model::saved_before(old(self).doc.frame_ranges@,job.index as nat+1),
+        ensures final(self).strict_events_wf(),
+            old(self).model_policy()==STRICT ==> match r {Ok(events)=>events.view()==crate::document_model::no_events(),_=>true},
+            final(self).source_wf(),final(self).history==old(self).history,final(self).pixel_history==old(self).pixel_history,iterdata::result_eq(old(self).b@,old(self).doc.view(),old(self).pol,job.index as nat,r),final(self).log_view()==old(self).log_view(),
+            old(self).allocation_wf() ==> final(self).allocation_wf(),final(self).buffers_wf(),final(self).initial_wf(),final(self).doc==old(self).doc,
+            final(self).b==old(self).b,final(self).pol==old(self).pol,final(self).base==old(self).base,
+            final(self).saved.is_some()==old(self).saved.is_some(),
+            r.is_err() ==> final(self).state.done() && matches!(r,Err(TryError::Format(_))),
+            r.is_ok() ==> final(self).state.index()==Some(job.index as nat+1)
+                && final(self).state.previous()==job.resume.previous(),
+            job.effective_dispose==2 ==> final(self).snapshot@==Some(paint::disposed_reference(old(self).canvas@,old(self).snapshot@,
+                old(self).doc.ihdr.w as nat,previous_regions(job.previous))),
+
+            // M5: ingredients of `MK` (mk_intro's two requires), stated over
+            // `old(self).canvas@` (= mk_intro's `before`) and `final(self).canvas@`
+            // (= `after`), so the thin `finish_job` caller can run `mk_intro` and
+            // emit `MK` in its own budget. Established here exactly as before
+            // (reference_disposal + draw_selected's `progress` ensure +
+            // full_drawing_frame for reuse). `initial` is the reuse zero-canvas or
+            // the disposed reference, matching mk_intro's `initial`.
+            r.is_ok() ==> match crate::document_model::frame_stream(old(self).b@,old(self).doc.view(),job.index as nat) {
+                Some(z)=>paint::progress(raster::inflated(z,crate::image::raster_context(old(self).doc,job.control.w,job.control.h,old(self).pol),old(self).pol).out,
+                    crate::image::raster_context(old(self).doc,job.control.w,job.control.h,old(self).pol),crate::colour_model::from_doc(old(self).doc.view(),old(self).b@),
+                    (2nat,old(self).canvas@.len(),old(self).doc.ihdr.w as nat,job.control.x as nat,job.control.y as nat,job.control.blend==1),
+                    if job.reader.is_none() {Seq::new(old(self).canvas@.len(),|j: int| 0u8)} else {paint::disposed_reference(old(self).canvas@,old(self).snapshot@,old(self).doc.ihdr.w as nat,previous_regions(job.previous))},
+                    final(self).canvas@,raster::count(crate::image::raster_context(old(self).doc,job.control.w,job.control.h,old(self).pol)),0,
+                    old(self).pol.palette_index==crate::policy::PaletteIndex::Black)
+                    && composite::drawing_frame(
+                        if job.reader.is_none() {Seq::new(old(self).canvas@.len(),|j: int| 0u8)} else {paint::disposed_reference(old(self).canvas@,old(self).snapshot@,old(self).doc.ihdr.w as nat,previous_regions(job.previous))},
+                        final(self).canvas@,
+                        (2nat,old(self).canvas@.len(),old(self).doc.ihdr.w as nat,job.control.x as nat,job.control.y as nat,job.control.blend==1),
+                        job.control.w as nat,job.control.h as nat),
                 None=>false,
             },
             // Phase E (T12) M2 rung 3: forward the TOTAL into the real `work` — the
@@ -2950,12 +3325,10 @@ impl<'a> Frames<'a> {
                 composite::full_drawing_frame(zero,self.canvas@,self.doc.ihdr.w as nat,self.doc.ihdr.h as nat,f.blend==1);
             }
         }
-        proof {
-            let z=crate::document_model::frame_stream(self.b@,self.doc.view(),job.index as nat).unwrap();
-            paint::mk_intro(z,crate::image::raster_context(self.doc,f.w,f.h,self.pol),crate::colour_model::from_doc(self.doc.view(),self.b@),
-                self.pol,self.doc.ihdr.w as nat,composite::rect(f.x,f.y,f.w,f.h),f.blend==1,previous_regions(job.previous),reference,
-                original,self.canvas@,reuse);
-        }
+        // M5: the `MK` assembly (mk_intro + emit) moved to the thin `finish_job`
+        // caller; here we only need `progress` (draw_selected's ensure) and
+        // `drawing_frame` (above / draw_selected) to hold, which they now do, and
+        // which this fn forwards as its `MK`-ingredient postconditions.
         proof {activity.record(crate::frame_activity::Site::Resume);}
         // Reuse keeps the template (its data was drained by the constructor's
         // default-image pass); otherwise resume at the carried forward boundary.

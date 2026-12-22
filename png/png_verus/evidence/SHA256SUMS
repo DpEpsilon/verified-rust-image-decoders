@@ -1455,3 +1455,5 @@ f41ad2ca9f1e31db1f2c1ecdc6cc51e95a39ab7c667605a34b18e26c1396cef0  direct-gate3-m
 1bd17fa963ac6f89fc5c58288d8289fe2f16fe9b2ea420bc997e9e9feaba52e6  direct-gate3-m3-ctor-i686-1020.json
 52ea2f3b2cf2f85aa9dde3d6d50a01c89df5c4d1a2064259a2cf7da6c95c8965  direct-gate3-m4-single-host-1026.json
 f21e03161dd2e838cd1cbc7d424084d96f35bfc23d435adb38f2b1b949d2aa8c  direct-gate3-m4-single-i686-1027.json
+4f8edbf0c6a3ee410a544a69a09f893f786d953efe4f83dc120cff1d136867c8  direct-gate3-m5-capstone-host-1054.json
+fc65d7a2516aa36e8672cb810adb5cf98ab26762419c4a0ec4cff637b07221e7  direct-gate3-m5-capstone-i686-1055.json
